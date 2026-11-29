@@ -7,6 +7,13 @@
 # Specific paths MUST come before splat (*) catch-alls.
 # =============================================================================
 
+# --- API catalog (RFC 9727) ---------------------------------------------------
+# A zone-wide Cloudflare rule adds `Link: </.well-known/api-catalog>; rel="api-catalog"` to every
+# response on radiustech.xyz hosts, this one included. The catalog itself is published by the
+# radiustechsystems/.well-known repo on www, so send agents that follow the header there.
+
+/.well-known/api-catalog   https://www.radiustech.xyz/.well-known/api-catalog  302
+
 # --- Canonical markdown file URLs -------------------------------------------
 
 /*.md/                     /:splat.md                              301
