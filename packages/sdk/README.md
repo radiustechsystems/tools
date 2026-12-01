@@ -301,6 +301,28 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   `RADIUS_RPC_URL`, `RADIUS_FACILITATOR_URL`, `RADIUS_ASSET_ADDRESS` (alias `RADIUS_SBC_ADDRESS`), `RADIUS_PRIVATE_KEY`,
   `RADIUS_MAX_PER_REQUEST`; on Workers pass `c.env`.
 
+### Owner-locked budgets (`radius-sdk/budget`)
+
+An agent's spending limit belongs where the agent cannot change it. The owner signs a
+`SpendingGrant` (EIP-712) with a key the agent never holds; the wallet proxy runs
+`createBudgetGate(...).authorizeTypedData` before every signature and refuses anything outside it.
+`radius-sdk/budget` is pure: `verifyGrant`, `toUsd` (exact decimals, no floating point), `decide`,
+`classifyTypedData` (amount, recipient, token and network read from the bytes being signed), a
+`BudgetStore` interface with atomic, idempotent `reserve`, `commit` and `releaseExpired`, a
+`MemoryBudgetStore`, and the `/grants` HTTP contract (`handleGrantRoutes`).
+
+With a budgeted proxy, pass `signer.observeOffer` as `onPaymentRequired` so the proxy learns the
+offer's host and decimals. Refusals throw `RadiusPaymentError('budget_refused')` with
+`details.reason` (`over_total`, `recipient_not_allowed`, `no_grant`, …), `remainingUsd` and
+`grantId`; `signer.lastBudget()` reports what is left after each payment.
+
+```ts
+const signer = await proxySigner(proxySignerEnv(process.env));
+const payFetch = createRadiusFetch({ network: 'testnet', signer, maxPerRequest: '0.05 SBC', onPaymentRequired: signer.observeOffer });
+```
+
+See [docs/owner-locked-budgets.md](../../docs/owner-locked-budgets.md) and `pnpm demo:budget`.
+
 ## ERC-20 interactions
 
 Metadata, allowance, `approve`, `transfer`, `transferFrom` and `Transfer` events as viem actions.
@@ -575,7 +597,7 @@ see x402. Interop is tested against `mppx`, the reference implementation, in bot
 
 | Path | What |
 | --- | --- |
-| `src/` | `networks`, `balances`, `erc20`, `permit2`, `amounts`, `receipt`, `settlement`, `schemes`, `env`, `errors`, `mpp` (MPP wire format); `server/` (seller core: web-standard handler, x402 resource server, facilitator, scheme, MPP payments); `hono/` (Hono wrapper); `client/` (buyer); `signers/proxy` (wallet-proxy signer) |
+| `src/` | `networks`, `balances`, `erc20`, `permit2`, `amounts`, `receipt`, `settlement`, `schemes`, `env`, `errors`, `mpp` (MPP wire format); `server/` (seller core: web-standard handler, x402 resource server, facilitator, scheme, MPP payments); `hono/` (Hono wrapper); `client/` (buyer); `signers/proxy` (wallet-proxy signer); `budget/` (owner-locked budgets) |
 | `examples/worker-plain` | Worker with no framework, the web-standard handler: free `/`, paid `/api/lookup` and `/api/query` (`pnpm --filter radius-worker-plain dev`, port 8788) |
 | `examples/worker-seller` | Same API on Hono (`pnpm --filter radius-worker-seller dev`) |
 | `examples/express-seller` | Same API on Express through `@x402/express` (`pnpm --filter radius-express-seller start`, port 8789) |

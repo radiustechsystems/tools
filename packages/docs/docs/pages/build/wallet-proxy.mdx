@@ -18,7 +18,7 @@ Hermes, Replit, Claude Code, or any agent runtime
   RADIUS_WALLET=proxy
   RADIUS_WALLET_PROXY_URL=https://<worker-domain>
   RADIUS_WALLET_ALIAS=agent0-main
-  RADIUS_WALLET_PROXY_TOKEN=<optional bearer token>
+  RADIUS_WALLET_PROXY_AGENT_TOKEN=<optional bearer token>
         |
         v
 Wallet proxy (Cloudflare Worker)
@@ -33,7 +33,7 @@ The proxy exposes, per wallet alias, `GET /v1/wallets/:alias/address`, `GET .../
 
 x402 `exact` and `upto` payments and MPP charges move funds by signature (EIP-3009 `transferWithAuthorization` or Permit2), so paying needs only `sign-typed-data`. The CLI and the SDK ask the proxy for the wallet's address once, and for a signature only after an offer has passed the price limit and your approval hook. Nothing is sent to the proxy for a 402 that is refused.
 
-The proxy is a secret boundary, not a policy engine. Spending limits stay where they are today: `--threshold` for the CLI, `maxPerRequest` and `onPaymentRequired` for the SDK, and the wallet provider's own policy. See [set up an agent to pay](/build/make-payments/agents).
+Per-request limits stay where they are: `--threshold` for the CLI, `maxPerRequest` and `onPaymentRequired` for the SDK. Those run in the agent's own process. For a cumulative limit the agent can't change, configure an owner for the alias, and the proxy enforces an owner-signed spending grant before every signature. See [lock an agent's budget to its owner](/build/owner-locked-budgets).
 
 ## Deploy the proxy
 
@@ -60,7 +60,7 @@ export RADIUS_NETWORK=testnet
 export RADIUS_WALLET=proxy
 export RADIUS_WALLET_PROXY_URL=https://wallet-proxy.example.workers.dev
 export RADIUS_WALLET_ALIAS=agent0-main
-export RADIUS_WALLET_PROXY_TOKEN=use-a-secret-manager   # bearer token, if the Worker uses one
+export RADIUS_WALLET_PROXY_AGENT_TOKEN=use-a-secret-manager   # bearer token, if the Worker uses one
 
 radius-cli wallet address
 radius-cli wallet balance --json
@@ -84,7 +84,7 @@ What changes under `RADIUS_WALLET=proxy`:
 import { createRadiusFetch } from 'radius-sdk/client';
 import { proxySigner, proxySignerEnv } from 'radius-sdk/signers/proxy';
 
-// proxySignerEnv reads RADIUS_WALLET_PROXY_URL, RADIUS_WALLET_ALIAS, RADIUS_WALLET_PROXY_TOKEN
+// proxySignerEnv reads RADIUS_WALLET_PROXY_URL, RADIUS_WALLET_ALIAS, RADIUS_WALLET_PROXY_AGENT_TOKEN
 // and the CF_ACCESS_CLIENT_* variables; or pass { url, alias, token, headers } yourself.
 const signer = await proxySigner(proxySignerEnv(process.env));
 

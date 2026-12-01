@@ -78,13 +78,33 @@ Total:   12.345678 USD
 export RADIUS_WALLET=proxy
 export RADIUS_WALLET_PROXY_URL=https://wallet-proxy.example.workers.dev
 export RADIUS_WALLET_ALIAS=agent0-main
-export RADIUS_WALLET_PROXY_TOKEN=…                 # bearer token, if the proxy uses one
+export RADIUS_WALLET_PROXY_AGENT_TOKEN=…           # the agent's bearer token, if the proxy uses one
 # or CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET for Cloudflare Access service tokens
 radius-cli wallet address
 radius-cli --network testnet wallet pay get https://api.example.com/r --threshold 0.01 -y
 ```
 
 Every account-needing command then signs through the proxy (`wallet pay` asks it only after an offer is accepted; `wallet send` uses its `sign-transaction` endpoint when the proxy's capabilities allow it; `wallet sign-jwt` needs hash signing, which Para wallets lack). `wallet new`, `wallet import`, `wallet password` and `wallet export` refuse, since the proxy neither exports nor replaces its key. `--private-key` still wins. Docs: [Use a wallet proxy](https://docs.radiustech.xyz/build/wallet-proxy).
+
+### Owner-locked budgets (`budget`)
+
+The agent can spend; only the owner can change limits. The owner signs a spending grant with a key the agent never holds, and the wallet proxy refuses to sign any payment outside it (total, per payment, per day, recipients, hosts, networks, tokens). See [docs/owner-locked-budgets.md](../../docs/owner-locked-budgets.md).
+
+```bash
+# Owner machine only (RADIUS_OWNER_PRIVATE_KEY, or --external-signer "<cmd>" --owner 0x…)
+export RADIUS_WALLET_PROXY_URL=https://wallet-proxy.example.workers.dev
+export RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME="<the Worker's BUDGET_TYPED_DATA_DOMAIN_NAME>"
+radius-cli budget grant --agent agent0-main --total 0.10 --per-payment 0.05 --allow-pay-to 0x… --allow-host api.example.com --expires 30d
+radius-cli budget show <grantId>
+radius-cli budget revoke <grantId>
+
+# Agent host (RADIUS_WALLET=proxy)
+radius-cli budget show                       # active grant and remaining budget
+radius-cli wallet pay get https://api.example.com/r --threshold 0.05 -y
+# pay: budget left: 0.06 USD under grant g-…
+```
+
+`budget grant` defaults to the configured Radius network and its payment asset (decimals from the network preset); `--allow-asset <caip2>:<token>:<decimals>` names others. Re-run it with the same `--grant-id` and a higher total to raise a cap (spending carries over). A refused payment exits 2 with the reason code and the budget left. With `RADIUS_WALLET=proxy` or an agent token in the environment the CLI refuses to load `RADIUS_OWNER_PRIVATE_KEY`, and the proxy signer refuses to load while it is set: the owner key must never be on the agent host. `--threshold` still works, but it runs in the agent's own process; the grant is the boundary the agent cannot move.
 
 ## HTTP payments: x402 and MPP (`wallet pay`)
 
@@ -228,7 +248,7 @@ Errors continue to go to stderr as `error: <message>` with a non-zero exit code;
 In priority order (highest first):
 
 1. **CLI flag** — `--network`, `--rpc-url`, `--private-key`, `--sbc`, `--rusd`, `--json`
-2. **Environment** — `RADIUS_NETWORK`, `RADIUS_RPC_URL`, `RADIUS_SBC_ADDRESS`, `RADIUS_RUSD_ADDRESS`, `RADIUS_PAY_NETWORKS`, `RADIUS_BASE_RPC_URL`, `RADIUS_BASE_SEPOLIA_RPC_URL`, `RADIUS_FACILITATOR_API_KEY` (`sell check`), `RADIUS_PASSWORD`, `RADIUS_NEW_PASSWORD` (`wallet password`), `RADIUS_KEYSTORE_PATH`, `RADIUS_HOME`, `RADIUS_WALLET` (`keystore` or `proxy`), `RADIUS_WALLET_PROXY_URL`, `RADIUS_WALLET_ALIAS`, `RADIUS_WALLET_PROXY_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`
+2. **Environment** — `RADIUS_NETWORK`, `RADIUS_RPC_URL`, `RADIUS_SBC_ADDRESS`, `RADIUS_RUSD_ADDRESS`, `RADIUS_PAY_NETWORKS`, `RADIUS_BASE_RPC_URL`, `RADIUS_BASE_SEPOLIA_RPC_URL`, `RADIUS_FACILITATOR_API_KEY` (`sell check`), `RADIUS_PASSWORD`, `RADIUS_NEW_PASSWORD` (`wallet password`), `RADIUS_KEYSTORE_PATH`, `RADIUS_HOME`, `RADIUS_WALLET` (`keystore` or `proxy`), `RADIUS_WALLET_PROXY_URL`, `RADIUS_WALLET_ALIAS`, `RADIUS_WALLET_PROXY_AGENT_TOKEN` (or the older `RADIUS_WALLET_PROXY_TOKEN`), `RADIUS_OWNER_PRIVATE_KEY` (owner machine only), `RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`
 3. **`~/.radius/config.json`** — fields: `network`, `rpcUrl`, `sbcAddress`, `rusdAddress`, `wallet` (`"proxy"`), `payNetworks` (e.g. `["radius", "base"]`), `rpcUrls` (`{ "base": …, "base-sepolia": … }`)
 4. **Built-in defaults** — mainnet
 
