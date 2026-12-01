@@ -13,6 +13,13 @@
  * Errors are `{ error: { code, message } }` with an HTTP status. Any failure to reach the proxy or
  * get a signature from it throws `RadiusPaymentError('signer_unavailable')`.
  *
+ * Owner-locked budgets (ENG-2468): when the proxy enforces an owner-signed grant, every
+ * `sign-typed-data` request carries `budget: { reservationId, host?, decimals? }`. A refusal is a
+ * 403 `BUDGET_REFUSED` and throws `RadiusPaymentError('budget_refused')` whose `details` are a
+ * `BudgetRefusalDetails` (reason code, remaining budget, grant id); an allowed signature reports the
+ * remaining budget (`lastBudget()`, `onBudget`). Pass `signer.observeOffer` as (or call it from)
+ * `onPaymentRequired` so the proxy learns the host and token decimals of the offer being paid.
+ *
  * The signer satisfies `ClientEvmSigner`, so it is a `signer` for `createRadiusFetch`. x402
  * `exact` and `upto` payments and MPP charges need only `signTypedData`; nothing is sent to the
  * proxy until the SDK signs, which is after the offer has passed `maxPerRequest` and
@@ -20,6 +27,7 @@
  */
 import { formatTransactionRequest, getAddress, getTypesForEIP712Domain, isAddress, type Address, type Hex, type SignableMessage, type TransactionSerializable, type TypedDataDomain } from 'viem';
 import { RadiusPaymentError } from '../errors.js';
+import { classifyTypedData } from '../budget/payment.js';
 
 export interface ProxySignerOptions {
   /** Base URL of the wallet proxy, for example `https://wallet-proxy.example.workers.dev`. */
@@ -34,6 +42,35 @@ export interface ProxySignerOptions {
   address?: Address;
   /** Underlying fetch (default `globalThis.fetch`). */
   fetch?: typeof fetch;
+  /** Called with the proxy's budget report after each signature it allowed under a grant. */
+  onBudget?: (report: BudgetReport) => void;
+  /** Reservation ids for signing requests (default `crypto.randomUUID()`). */
+  newReservationId?: () => string;
+}
+
+/** What the proxy reports about the agent's owner-locked budget after it signs. */
+export interface BudgetReport {
+  grantId: string;
+  /** Exact decimal dollars left under the grant's total limit. */
+  remainingUsd: string;
+  reservationId?: string;
+}
+
+/** `details` of a `budget_refused` error. */
+export interface BudgetRefusalDetails extends ProxySignerErrorDetails {
+  /** The proxy's reason code: `over_total`, `recipient_not_allowed`, `no_grant`, … */
+  reason: string;
+  remainingUsd?: string;
+  grantId?: string;
+  reservationId?: string;
+}
+
+/** The offer context the proxy needs and cannot read from the signed bytes. */
+export interface SigningContext {
+  host?: string;
+  /** Token decimals from the payment requirements; the proxy checks them against the owner's grant. */
+  decimals?: number;
+  reservationId?: string;
 }
 
 /** What the proxy says it can do for the alias (`GET /capabilities`). Unknown keys are kept. */
@@ -74,6 +111,15 @@ export interface ProxySigner {
   signTransaction(transaction: TransactionSerializable): Promise<Hex>;
   /** The proxy's capabilities for the alias, fetched once. */
   capabilities(): Promise<ProxyCapabilities>;
+  /**
+   * Record an offer about to be paid, so the matching `signTypedData` tells the proxy its host and
+   * decimals. Returns true, so it can be `onPaymentRequired` itself.
+   */
+  observeOffer(offer: { payTo: string; amount: string | bigint; resource?: { url: string }; network?: { asset?: { decimals?: number } } }): true;
+  /** The budget report from the last allowed signature, if the proxy enforces a grant. */
+  lastBudget(): BudgetReport | undefined;
+  /** The agent's active grant and remaining budget (`GET /budget`); undefined when none. */
+  budget(): Promise<Record<string, unknown> | undefined>;
 }
 
 /** Details on a `signer_unavailable` error: what was asked of which proxy, and what it answered. */
@@ -125,6 +171,23 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
       const err = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined;
       const code = typeof err?.code === 'string' ? err.code : undefined;
       const message = typeof err?.message === 'string' ? err.message : text.slice(0, 200) || res.statusText;
+      if (code === 'BUDGET_REFUSED' && err) {
+        const reason = typeof err.reason === 'string' ? err.reason : 'refused';
+        const details: BudgetRefusalDetails = {
+          url,
+          alias,
+          operation,
+          status: res.status,
+          code,
+          message,
+          reason,
+          ...(typeof err.remainingUsd === 'string' ? { remainingUsd: err.remainingUsd } : {}),
+          ...(typeof err.grantId === 'string' && err.grantId ? { grantId: err.grantId } : {}),
+          ...(typeof err.reservationId === 'string' ? { reservationId: err.reservationId } : {}),
+        };
+        const left = details.remainingUsd !== undefined ? `; ${details.remainingUsd} USD left` : '';
+        throw new RadiusPaymentError('budget_refused', `wallet proxy refused to sign: ${reason}${left}`, details);
+      }
       throw fail(operation, `wallet proxy refused ${operation} for alias ${alias} (${res.status}${code ? ` ${code}` : ''}): ${message}`, { status: res.status, code, message });
     }
     if (!isRecord(parsed)) throw fail(operation, `wallet proxy returned a non-JSON response to ${operation}`, { status: res.status });
@@ -147,6 +210,20 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
     address = getAddress(body.address);
   }
 
+  /** Offers seen by `observeOffer`, matched to signatures by recipient and amount, oldest first. */
+  const pending: { payTo: string; amount: string; context: SigningContext; at: number }[] = [];
+  const newReservationId = options.newReservationId ?? (() => globalThis.crypto.randomUUID());
+  let last: BudgetReport | undefined;
+  const contextFor = (typedData: ProxyTypedData): SigningContext => {
+    const now = Date.now();
+    while (pending.length > 0 && now - pending[0].at > 120_000) pending.shift();
+    const c = classifyTypedData(typedData as never);
+    if (c.type !== 'payment') return {};
+    const i = pending.findIndex((p) => p.payTo === c.payment.payTo.toLowerCase() && p.amount === c.payment.amountAtomic.toString());
+    if (i < 0) return {};
+    return pending.splice(i, 1)[0].context;
+  };
+
   let capabilitiesOnce: Promise<ProxyCapabilities> | undefined;
   const capabilities = (): Promise<ProxyCapabilities> =>
     (capabilitiesOnce ??= call('capabilities', { method: 'GET' }).then((body) => (isRecord(body.capabilities) ? (body.capabilities as ProxyCapabilities) : {})));
@@ -159,8 +236,15 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
       // Wallet providers (eth_signTypedData_v4) want EIP712Domain among the types; viem leaves it out.
       const domain = (typedData.domain ?? {}) as TypedDataDomain;
       const types = 'EIP712Domain' in typedData.types ? typedData.types : { EIP712Domain: getTypesForEIP712Domain({ domain }), ...typedData.types };
-      const body = await call('sign-typed-data', { method: 'POST', body: { typedData: { domain, types, primaryType: typedData.primaryType, message: typedData.message } } });
-      return signatureFrom('sign-typed-data', body, 'signature');
+      const context = contextFor(typedData);
+      const budget = { reservationId: context.reservationId ?? newReservationId(), ...(context.host ? { host: context.host } : {}), ...(context.decimals !== undefined ? { decimals: context.decimals } : {}) };
+      const body = await call('sign-typed-data', { method: 'POST', body: { typedData: { domain, types, primaryType: typedData.primaryType, message: typedData.message }, budget } });
+      const signature = signatureFrom('sign-typed-data', body, 'signature');
+      if (isRecord(body.budget) && typeof body.budget.grantId === 'string' && typeof body.budget.remainingUsd === 'string') {
+        last = { grantId: body.budget.grantId, remainingUsd: body.budget.remainingUsd, reservationId: typeof body.budget.reservationId === 'string' ? body.budget.reservationId : budget.reservationId };
+        options.onBudget?.(last);
+      }
+      return signature;
     },
     async signMessage({ message }) {
       if (typeof message !== 'string') throw fail('sign-message', 'the wallet proxy signs text messages only, not raw bytes');
@@ -182,6 +266,27 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
       return signatureFrom('sign-transaction', body, 'signedTransaction');
     },
     capabilities,
+    observeOffer(offer) {
+      let host: string | undefined;
+      try {
+        host = offer.resource?.url ? new URL(offer.resource.url).hostname.toLowerCase() : undefined;
+      } catch {
+        host = undefined;
+      }
+      const decimals = offer.network?.asset?.decimals;
+      pending.push({ payTo: String(offer.payTo).toLowerCase(), amount: String(offer.amount), context: { host, decimals }, at: Date.now() });
+      return true;
+    },
+    lastBudget: () => last,
+    async budget() {
+      try {
+        const body = await call('budget', { method: 'GET' });
+        return isRecord(body.budget) ? body.budget : undefined;
+      } catch (e) {
+        if (e instanceof RadiusPaymentError && (e.details as ProxySignerErrorDetails | undefined)?.status === 404) return undefined;
+        throw e;
+      }
+    },
   };
 }
 
@@ -192,7 +297,8 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
  * | -------------------------- | ----------------------------------------- |
  * | RADIUS_WALLET_PROXY_URL    | url (required)                            |
  * | RADIUS_WALLET_ALIAS        | alias (required)                          |
- * | RADIUS_WALLET_PROXY_TOKEN  | token                                     |
+ * | RADIUS_WALLET_PROXY_AGENT_TOKEN | token (preferred name)               |
+ * | RADIUS_WALLET_PROXY_TOKEN  | token (older name, used when the above is unset) |
  * | CF_ACCESS_CLIENT_ID        | headers['CF-Access-Client-Id']            |
  * | CF_ACCESS_CLIENT_SECRET    | headers['CF-Access-Client-Secret']        |
  *
@@ -205,7 +311,8 @@ export function proxySignerEnv(env: Record<string, string | undefined> = default
   if (!url) throw new RadiusPaymentError('config', 'RADIUS_WALLET_PROXY_URL is required for the proxy wallet');
   if (!alias) throw new RadiusPaymentError('config', 'RADIUS_WALLET_ALIAS is required for the proxy wallet');
   const out: ProxySignerOptions = { url, alias };
-  if (env.RADIUS_WALLET_PROXY_TOKEN) out.token = env.RADIUS_WALLET_PROXY_TOKEN;
+  const token = env.RADIUS_WALLET_PROXY_AGENT_TOKEN || env.RADIUS_WALLET_PROXY_TOKEN;
+  if (token) out.token = token;
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     out.headers = { 'CF-Access-Client-Id': env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.CF_ACCESS_CLIENT_SECRET };
   }

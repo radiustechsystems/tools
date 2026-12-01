@@ -16,6 +16,7 @@ export type RadiusPaymentErrorCode =
   | 'approval_failed'
   | 'faucet'
   | 'signer_unavailable'
+  | 'budget_refused'
   | 'config';
 
 export class RadiusPaymentError extends Error {

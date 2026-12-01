@@ -41,6 +41,30 @@ export const REVOCATION_TYPES = {
   ],
 } as const;
 
+/** An owner's signed request to read a grant: `GET /grants/{id}` without the agent's credential. */
+export const GRANT_READ_TYPES = {
+  GrantRead: [
+    { name: 'grantId', type: 'string' },
+    { name: 'owner', type: 'address' },
+    { name: 'readAt', type: 'uint64' },
+  ],
+} as const;
+
+export function grantReadTypedData(read: { grantId: string; owner: `0x${string}`; readAt: number }, domain: BudgetDomainConfig) {
+  return {
+    domain: budgetDomain(domain),
+    types: GRANT_READ_TYPES,
+    primaryType: 'GrantRead' as const,
+    message: { grantId: read.grantId, owner: read.owner, readAt: BigInt(read.readAt) },
+  };
+}
+
+export async function verifyGrantRead(read: { grantId: string; owner: `0x${string}`; readAt: number }, signature: Hex, config: BudgetConfig): Promise<boolean> {
+  if (!sameAddress(read.owner, config.owner)) return false;
+  const signer = await recover(() => recoverTypedDataAddress({ ...grantReadTypedData(read, config.domain), signature }));
+  return Boolean(signer && sameAddress(signer, config.owner));
+}
+
 export function budgetDomain(config: BudgetDomainConfig): { name: string; version: string } {
   if (!config?.name) throw new Error('budget typed-data domain name is required (RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME)');
   return { name: config.name, version: config.version ?? '1' };
