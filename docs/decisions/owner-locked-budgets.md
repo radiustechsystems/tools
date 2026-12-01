@@ -45,6 +45,23 @@ This repository had no decisions folder, so `docs/decisions/` is new.
 23. **ENG-2958 is finished by this branch.** The proxy signer is completed: reservation ids, typed refusals, budget reports, the agent-token name. The PR description says it supersedes tools#120's draft.
 24. **The `x402` skill is unchanged.** Repository rule: a skill may name a new SDK API only once it is on npm. This is a follow-up after release, as for tools#120.
 
+## Bug hunt (2026-12-01)
+
+A second pass looked for bugs by writing failing tests first, then hostile-input probes and a randomized invariant test. Each item below had a failing test before the fix.
+
+25. **Stale-read race on grant replacement.** The gate reads the active grant, then reserves. If the owner replaced or lowered the grant in between, the reservation went through under the old limits. `reserve` now refuses unless the grant is still the agent's installed one, and takes the stricter of the caller's limits and the installed grant's.
+26. **Cross-agent commit.** Any holder of the shared token could commit another agent's reservation, pinning budget that should have been released. `commit` now takes the calling agent and only commits its own.
+27. **Canonical typed data only.** The signed bytes are decided by `types`, while classification reads values by name. Non-canonical struct definitions and a custom `EIP712Domain` type are refused, so the two can't disagree.
+28. **EIP-3009 `from` must be the wallet.**
+29. **Release grace period** (default 300 seconds). A release that ran the moment valid-before passed could free budget for a payment that then settled, given clock skew or RPC lag.
+30. **Only signed grant fields are stored.** Unsigned extra fields in a `PUT /grants` body were stored and shown back.
+31. **Crash on a non-string `primaryType`** (a 500 instead of a refusal).
+32. **Unbounded client strings.** A 100 KB `reservationId` was stored verbatim. Ids are now limited to 128 characters of `[A-Za-z0-9._:-]`, falling back to the authorization hash; hosts to 253 characters.
+33. **Malformed percent-encoding in `/grants/{id}`** threw. It is now a 400.
+34. **CLI grant updates dropped allowlists.** `budget grant --grant-id X --total …` rebuilt the grant from flags, so unspecified allowlists became "any". Updates now inherit the installed grant, and a create sends `ifAbsent` so it can't overwrite a grant the CLI could not read.
+
+Worker-side fixes from the same pass are in the Worker's decisions file.
+
 ## Open items
 
 See `docs/follow-ups/owner-locked-budgets.md`.

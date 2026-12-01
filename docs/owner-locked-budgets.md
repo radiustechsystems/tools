@@ -45,16 +45,16 @@ Amounts are exact decimals throughout: USD is held as a bigint of 10^-18 dollars
 
 ## What the proxy does before it signs
 
-1. Classify the typed data. EIP-3009 `TransferWithAuthorization` and x402 Permit2 `PermitWitnessTransferFrom` are payments. Amount, recipient, token, network, expiry and nonce all come from the bytes being signed, so a client can't under-report them. Permit2 counts only through the configured Permit2 contract and x402 proxy spender, because only that spender enforces `witness.to`. An EIP-2612 `Permit` is allowed only to a configured spender (the Permit2 contract). Anything else is refused with `operation_not_allowed`.
+1. Classify the typed data. EIP-3009 `TransferWithAuthorization` and x402 Permit2 `PermitWitnessTransferFrom` are payments. Amount, recipient, token, network, expiry and nonce all come from the bytes being signed, so a client can't under-report them. Permit2 counts only through the configured Permit2 contract and x402 proxy spender, because only that spender enforces `witness.to`. An EIP-2612 `Permit` is allowed only to a configured spender (the Permit2 contract). Only the canonical struct definitions count: a reordered or retyped struct, a custom `EIP712Domain` type that leaves `chainId` or `verifyingContract` out of the signature, or an EIP-3009 `from` that is not the wallet is not a payment. Anything else is refused with `operation_not_allowed`.
 2. `decide(grant, totals, payment)`: validity window, revocation, network, asset, decimals, recipient, host, per-payment, per-day and total limits.
 3. `reserve(...)`, atomically: the proxy reserves only if spent plus reserved plus this payment stays within every limit. The Durable Object runs this as one synchronous step, so 20 parallel 0.04 USD payments against a 0.60 USD grant reserve exactly 15.
 4. Sign only if the reservation succeeded. Otherwise answer `403 { error: { code: "BUDGET_REFUSED", reason, remainingUsd, grantId } }`.
 
 A reservation is keyed by the client's `reservationId` and bound to the authorization's EIP-712 hash. A retry with the same id and the same authorization returns the first result. The same id with a different authorization is refused (`reservation_conflict`), so a reused id can't unlock a second signature.
 
-Reservations become spent when settlement is seen (`commit`). When an authorization's valid-before time passes, the proxy asks the chain whether it was used (EIP-3009 `authorizationState`, Permit2 `nonceBitmap`). If it was used, the reservation is committed; if not, it is released. If the chain can't be read, the reservation stays reserved: the proxy fails closed.
+Reservations become spent when settlement is seen (`commit`). Five minutes after an authorization's valid-before time (a grace period for clock skew and RPC lag), the proxy asks the chain whether it was used (EIP-3009 `authorizationState`, Permit2 `nonceBitmap`). If it was used, the reservation is committed; if not, it is released. If the chain can't be read, the reservation stays reserved: the proxy fails closed.
 
-For agents under a grant, `sign-transaction` and raw hash signing are refused, because they could move funds outside the accounting. `sign-message` (EIP-191) can't authorize a token transfer, so it stays available, for the faucet challenge for example.
+For agents under a grant, `sign-transaction` and raw hash signing are refused, because they could move funds outside the accounting. That means `wallet send`, `wallet sign-jwt` and unsponsored Permit2 approvals don't work for a budgeted alias. `sign-message` (EIP-191) can't authorize a token transfer, so it stays available, for the faucet challenge for example.
 
 ## Reason codes
 
@@ -87,7 +87,7 @@ radius-cli budget show <grantId>
 radius-cli budget revoke <grantId>
 ```
 
-By default the grant allows the configured Radius network and its payment asset, with decimals taken from the SDK's network preset. Pass `--allow-asset <caip2>:<token>:<decimals>` to name others. To raise a limit, run `budget grant` again with the same `--grant-id` and a new total. The new nonce replaces the old grant and the spending carries over.
+By default the grant allows the configured Radius network and its payment asset, with decimals taken from the SDK's network preset. Pass `--allow-asset <caip2>:<token>:<decimals>` to name others. To raise a limit, run `budget grant --grant-id <id> --total <new total>`. The CLI reads the installed grant with the owner key and keeps every limit and allowlist you do not pass again, so raising one number never widens the grant. The new nonce replaces the old grant and the spending carries over. Pass an allowlist flag with an empty value (`--allow-pay-to ''`) to clear it on purpose. If the CLI can't read an installed grant (wrong domain name, wrong key, clock off by more than five minutes), it refuses to overwrite it.
 
 Agent host:
 

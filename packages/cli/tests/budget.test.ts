@@ -140,6 +140,29 @@ describe('radius-cli budget', () => {
     await expect(requireAccount(resolveConfig({}), undefined)).rejects.toThrow(/RADIUS_OWNER_PRIVATE_KEY is set in this process/);
   });
 
+  it('updating a grant keeps the allowlists and limits that are not passed again', async () => {
+    ownerEnv();
+    await run(...grantArgs);
+    await run('budget', 'grant', '--grant-id', 'g-cli', '--total', '0.20');
+    const v = await proxy.gate.readGrant('g-cli');
+    expect(v?.grant).toMatchObject({ totalLimit: '0.20', perPaymentLimit: '0.05', agent: ALIAS, allow: { hosts: ['api.seller.test'] } });
+    expect(v?.grant.allow.payTo.map((p: string) => p.toLowerCase())).toEqual([SELLER]);
+    expect(BigInt(v!.grant.nonce)).toBeGreaterThan(1n);
+  });
+
+  it('refuses to overwrite an installed grant it could not read (wrong domain name)', async () => {
+    ownerEnv();
+    await run(...grantArgs);
+    vi.stubEnv('RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME', 'Some Other Name');
+    await expect(run('budget', 'grant', '--agent', ALIAS, '--grant-id', 'g-cli', '--total', '9.00', '--per-payment', '9.00')).rejects.toThrow(/already installed/);
+    expect((await proxy.gate.readGrant('g-cli'))?.grant.totalLimit).toBe('0.10');
+  });
+
+  it('a new grant needs --total and --per-payment', async () => {
+    ownerEnv();
+    await expect(run('budget', 'grant', '--agent', ALIAS, '--total', '0.10')).rejects.toThrow(/needs --total and --per-payment/);
+  });
+
   it('revoke makes the proxy refuse every further payment', async () => {
     ownerEnv();
     await run(...grantArgs);

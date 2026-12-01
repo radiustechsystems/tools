@@ -25,8 +25,8 @@ interface OwnerOptions {
 
 interface GrantOptions extends OwnerOptions {
   agent?: string;
-  total: string;
-  perPayment: string;
+  total?: string;
+  perPayment?: string;
   perDay?: string;
   notBefore?: string;
   expires?: string;
@@ -55,8 +55,8 @@ export function registerBudget(program: Command): void {
   budget
     .command('grant')
     .description('Sign a spending grant with the owner key and install it on the wallet proxy (owner machine only)')
-    .requiredOption('--total <usd>', 'total limit in USD, e.g. 0.10')
-    .requiredOption('--per-payment <usd>', 'limit per payment in USD')
+    .option('--total <usd>', 'total limit in USD, e.g. 0.10 (required for a new grant)')
+    .option('--per-payment <usd>', 'limit per payment in USD (required for a new grant)')
     .option('--per-day <usd>', 'limit per UTC day in USD')
     .option('--agent <alias>', 'wallet alias the grant applies to (default RADIUS_WALLET_ALIAS)')
     .option('--expires <when>', 'expiry: unix seconds, an ISO date, or a duration such as 30d / 12h')
@@ -65,7 +65,7 @@ export function registerBudget(program: Command): void {
     .option('--allow-host <host>', 'allowed resource host (repeatable; default any)', collect)
     .option('--allow-network <caip2>', 'allowed network, e.g. eip155:<chainId> (repeatable; default: the configured Radius network)', collect)
     .option('--allow-asset <caip2:token:decimals>', 'allowed token with its decimals (repeatable; default: the configured network asset)', collect)
-    .option('--grant-id <id>', 'grant id (default: a new one). Reuse an id with a higher nonce to change a grant and keep its spending')
+    .option('--grant-id <id>', 'grant id (default: a new one). An installed id is updated: its spending carries over and every limit and allowlist you do not pass is kept')
     .option('--nonce <n>', 'grant nonce; must exceed the installed one (default: current time in ms)')
     .option('--external-signer <command>', 'sign with an external command: typed data JSON on stdin, signature on stdout')
     .option('--owner <address>', 'owner address (required with --external-signer)')
@@ -76,7 +76,11 @@ export function registerBudget(program: Command): void {
       const cfg = resolveConfig(opts);
       const signer = await loadOwnerSigner(cfg, subOpts);
       const domain = domainConfig();
-      const grant = buildGrant(cfg, subOpts, signer.address);
+      // Updating an installed grant starts from what the owner already signed, so raising one
+      // limit never silently drops an allowlist.
+      const existing = subOpts.grantId && !subOpts.dryRun ? await readExisting(subOpts.grantId, signer, domain, subOpts.proxyUrl) : undefined;
+      if (existing && existing.owner.toLowerCase() !== signer.address.toLowerCase()) throw new Error(`budget grant: grant ${subOpts.grantId} belongs to another owner`);
+      const grant = buildGrant(cfg, subOpts, signer.address, existing);
       const problem = validateGrant(grant);
       if (problem) throw new Error(`budget grant: ${problem}`);
       const signature = await signer.signTypedData(grantTypedData(grant, domain));
@@ -84,7 +88,13 @@ export function registerBudget(program: Command): void {
         console.log(jsonStringify({ grant, signature }));
         return;
       }
-      const res = await proxyFetch(subOpts.proxyUrl, '/grants', { method: 'PUT', body: JSON.stringify({ grant, signature }) });
+      const res = await proxyFetch(subOpts.proxyUrl, '/grants', { method: 'PUT', body: JSON.stringify({ grant, signature, ...(existing ? {} : { ifAbsent: true }) }) });
+      if (res.status === 409) {
+        throw new Error(
+          `budget grant: grant ${grant.grantId} is already installed, but it could not be read with the owner key, so nothing was changed. ` +
+            'Check RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME, the owner key and this machine’s clock, then retry.',
+        );
+      }
       await report(res, opts.json, (body) => `installed grant ${grant.grantId} for ${grant.agent}: ${body.grant?.remainingUsd ?? grant.totalLimit} USD of ${grant.totalLimit} USD available${body.replaced ? ` (replaces ${body.replaced})` : ''}`);
     });
 
@@ -182,7 +192,21 @@ function domainConfig(): BudgetDomainConfig {
   return { name };
 }
 
-function buildGrant(cfg: ResolvedConfig, o: GrantOptions, owner: Address): SpendingGrant {
+/** The installed grant with this id, read with an owner signature; undefined when there is none. */
+async function readExisting(grantId: string, signer: OwnerSigner, domain: BudgetDomainConfig, proxyUrl: string | undefined): Promise<SpendingGrant | undefined> {
+  const readAt = Math.floor(Date.now() / 1000);
+  const signature = await signer.signTypedData(grantReadTypedData({ grantId, owner: signer.address, readAt }, domain));
+  const res = await proxyFetch(proxyUrl, `/grants/${encodeURIComponent(grantId)}`, { headers: { 'x-radius-owner-read': `${readAt}.${signature}` } });
+  // An unknown id answers 401 to a read that cannot be tied to a grant's owner, or 404.
+  if (res.status === 401 || res.status === 404) return undefined;
+  const view = (await expectOk(res)).grant as { grant?: SpendingGrant; revoked?: boolean };
+  if (view.revoked) throw new Error(`budget grant: grant ${grantId} was revoked and cannot be reinstalled; use a new --grant-id`);
+  return view.grant;
+}
+
+function buildGrant(cfg: ResolvedConfig, o: GrantOptions, owner: Address, existing?: SpendingGrant): SpendingGrant {
+  if (existing) return updateGrant(existing, o, owner);
+  if (!o.total || !o.perPayment) throw new Error('budget grant: a new grant needs --total and --per-payment');
   const agent = o.agent ?? process.env.RADIUS_WALLET_ALIAS;
   if (!agent) throw new Error('budget grant: pass --agent <alias> or set RADIUS_WALLET_ALIAS');
   const net = radiusNetwork(cfg);
@@ -200,10 +224,7 @@ function buildGrant(cfg: ResolvedConfig, o: GrantOptions, owner: Address): Spend
     totalLimit: o.total,
     perPaymentLimit: o.perPayment,
     allow: {
-      payTo: (o.allowPayTo ?? []).map((a) => {
-        if (!isAddress(a)) throw new Error(`--allow-pay-to: not an address: ${a}`);
-        return getAddress(a);
-      }),
+      payTo: (o.allowPayTo ?? []).map(parsePayTo),
       hosts: (o.allowHost ?? []).map((h) => h.toLowerCase()),
       networks: o.allowNetwork?.length ? o.allowNetwork : o.allowAsset?.length ? [] : [defaultNetwork],
       assets,
@@ -214,6 +235,38 @@ function buildGrant(cfg: ResolvedConfig, o: GrantOptions, owner: Address): Spend
   if (o.notBefore) grant.notBefore = parseWhen(o.notBefore, '--not-before');
   if (o.expires) grant.expiresAt = parseWhen(o.expires, '--expires');
   return grant;
+}
+
+/** A new version of an installed grant: flags override, everything else is kept. */
+function updateGrant(existing: SpendingGrant, o: GrantOptions, owner: Address): SpendingGrant {
+  if (o.agent && o.agent !== existing.agent) throw new Error(`budget grant: grant ${existing.grantId} is for agent ${existing.agent}; use a new --grant-id for ${o.agent}`);
+  const nonce = o.nonce ?? maxDecimal(Date.now().toString(), (BigInt(existing.nonce) + 1n).toString());
+  const grant: SpendingGrant = {
+    ...existing,
+    owner,
+    totalLimit: o.total ?? existing.totalLimit,
+    perPaymentLimit: o.perPayment ?? existing.perPaymentLimit,
+    allow: {
+      payTo: o.allowPayTo ? o.allowPayTo.map(parsePayTo) : existing.allow.payTo,
+      hosts: o.allowHost ? o.allowHost.map((h) => h.toLowerCase()) : existing.allow.hosts,
+      networks: o.allowNetwork ?? existing.allow.networks,
+      assets: o.allowAsset ? o.allowAsset.map(parseAsset) : existing.allow.assets,
+    },
+    nonce,
+  };
+  if (o.perDay) grant.perDayLimit = o.perDay;
+  if (o.notBefore) grant.notBefore = parseWhen(o.notBefore, '--not-before');
+  if (o.expires) grant.expiresAt = parseWhen(o.expires, '--expires');
+  return grant;
+}
+
+function maxDecimal(a: string, b: string): string {
+  return BigInt(a) >= BigInt(b) ? a : b;
+}
+
+function parsePayTo(a: string): Address {
+  if (!isAddress(a)) throw new Error(`--allow-pay-to: not an address: ${a}`);
+  return getAddress(a);
 }
 
 function parseAsset(spec: string): GrantAsset {
