@@ -1,7 +1,7 @@
 {
   "name": "radius-sdk",
   "version": "0.7.1",
-  "description": "Accept and make Radius payments over x402 v2 — any web-standard runtime, Hono, or the upstream x402 framework adapters",
+  "description": "Accept and make Radius payments over x402 v2 \u2014 any web-standard runtime, Hono, or the upstream x402 framework adapters",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -32,6 +32,10 @@
     "./signers/proxy": {
       "types": "./dist/signers/proxy.d.ts",
       "default": "./dist/signers/proxy.js"
+    },
+    "./budget": {
+      "types": "./dist/budget/index.d.ts",
+      "default": "./dist/budget/index.js"
     }
   },
   "scripts": {

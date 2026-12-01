@@ -1,0 +1,196 @@
+/**
+ * The budget gate: the step a wallet proxy runs before it signs. It owns no keys and does no I/O
+ * of its own; the store and the configuration are injected. The wallet proxy
+ * (`radius-workshop/wallet-proxy`) runs this same code with a Durable Object store.
+ *
+ *   const gate = createBudgetGate({ store, domain, ownerFor: (agent) => config[agent]?.owner });
+ *   const d = await gate.authorizeTypedData({ agent, wallet, typedData, reservationId, host });
+ *   if (!d.allow) return refuse(d);   // nothing is signed
+ *   return sign(typedData);
+ *
+ * Only an owner signature changes a grant. There is no other path: no agent credential, header,
+ * flag or message raises, extends or redirects one.
+ */
+import { decide, type DecideOptions } from './decide.js';
+import { sameAddress, verifyGrant, verifyRevocation } from './grant.js';
+import { classifyTypedData, type TypedDataInput } from './payment.js';
+import { formatUsd, parseUsd } from './usd.js';
+import type { BudgetStore, GrantRecord, ReleaseResult, IsAuthorizationUsed } from './ledger.js';
+import type { BudgetDecision, BudgetDomainConfig, LedgerTotals, PaymentRequest, ReasonCode, Reservation, SignedGrant, SignedRevocation } from './types.js';
+
+export interface BudgetGateOptions {
+  store: BudgetStore;
+  domain: BudgetDomainConfig;
+  /** The owner address configured for an agent (proxy configuration). Undefined: agent is not budgeted. */
+  ownerFor(agent: string): `0x${string}` | undefined;
+  /** Trusted decimals for grants with an empty `allow.assets`, keyed `<caip2>:<lower-case token>`. */
+  assetDecimals?: Record<string, number>;
+  /**
+   * Spenders an EIP-2612 `Permit` may name (the Permit2 contract, for sponsored approvals). Any
+   * other permit is refused: an allowance to an arbitrary spender would bypass the budget.
+   */
+  permitSpenders?: readonly string[];
+  /** Unix seconds (default: the clock). */
+  now?: () => number;
+}
+
+export interface AuthorizeTypedDataInput {
+  agent: string;
+  /** The wallet's own address (the signer of Permit2 authorizations). */
+  wallet: `0x${string}`;
+  typedData: TypedDataInput;
+  /** Idempotency key for this signing request. Defaults to the authorization's hash. */
+  reservationId?: string;
+  host?: string;
+  decimals?: number;
+}
+
+export interface GateDecision extends BudgetDecision {
+  /** False when the agent has no owner configured: the gate does not apply. */
+  budgeted: boolean;
+  reservationId?: string;
+  message?: string;
+}
+
+export interface GrantView {
+  grant: GrantRecord['grant'];
+  signature: GrantRecord['signature'];
+  installedAt: number;
+  revoked: boolean;
+  totals: LedgerTotals;
+  remainingUsd: string;
+}
+
+export interface OwnerActionResult {
+  ok: boolean;
+  reason?: ReasonCode | 'not_found';
+  message?: string;
+  view?: GrantView;
+  replaced?: string;
+}
+
+export interface BudgetGate {
+  /** Is this agent under an owner-locked budget? */
+  isBudgeted(agent: string): boolean;
+  authorizeTypedData(input: AuthorizeTypedDataInput): Promise<GateDecision>;
+  /** Raw hash and transaction signing can move funds outside any accounting: refused for budgeted agents. */
+  authorizeOperation(agent: string, operation: 'sign-message' | 'sign-transaction' | 'sign-hash'): GateDecision;
+  installGrant(signed: SignedGrant): Promise<OwnerActionResult>;
+  revokeGrant(signed: SignedRevocation): Promise<OwnerActionResult>;
+  readGrant(grantId: string): Promise<GrantView | undefined>;
+  activeGrant(agent: string): Promise<GrantView | undefined>;
+  commit(reservationId: string): Promise<Reservation | undefined>;
+  releaseExpired(isAuthorizationUsed: IsAuthorizationUsed): Promise<ReleaseResult>;
+}
+
+export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
+  const { store } = options;
+  const now = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const permitSpenders = options.permitSpenders ?? [];
+
+  const view = async (record: GrantRecord | undefined): Promise<GrantView | undefined> => {
+    if (!record) return undefined;
+    const totals = await store.totals(record.grant.grantId, now());
+    const used = parseUsd(totals.spentUsd) + parseUsd(totals.reservedUsd);
+    const total = parseUsd(record.grant.totalLimit);
+    return {
+      grant: record.grant,
+      signature: record.signature,
+      installedAt: record.installedAt,
+      revoked: Boolean(record.revoked),
+      totals,
+      remainingUsd: formatUsd(total > used ? total - used : 0n),
+    };
+  };
+
+  const refusal = (reason: ReasonCode, grantId = '', remainingUsd = '0.00', message?: string): GateDecision => ({ allow: false, budgeted: true, reason, grantId, remainingUsd, message });
+
+  return {
+    isBudgeted: (agent) => options.ownerFor(agent) !== undefined,
+
+    authorizeOperation(agent, operation) {
+      if (options.ownerFor(agent) === undefined) return { allow: true, budgeted: false, grantId: '', remainingUsd: '0.00' };
+      if (operation === 'sign-message') return { allow: true, budgeted: true, grantId: '', remainingUsd: '0.00' };
+      return refusal('operation_not_allowed', '', '0.00', `${operation} is disabled for an agent under an owner-locked budget: it could move funds outside the grant`);
+    },
+
+    async authorizeTypedData(input) {
+      const owner = options.ownerFor(input.agent);
+      if (owner === undefined) return { allow: true, budgeted: false, grantId: '', remainingUsd: '0.00' };
+      const classified = classifyTypedData(input.typedData);
+      const record = await store.activeGrant(input.agent);
+      const grantId = record?.grant.grantId ?? '';
+
+      if (classified.type === 'permit') {
+        // An allowance for the Permit2 contract only; Permit2 transfers are themselves gated.
+        if (permitSpenders.some((s) => sameAddress(s, classified.spender))) return { allow: true, budgeted: true, grantId, remainingUsd: (await view(record))?.remainingUsd ?? '0.00' };
+        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `EIP-2612 permit to ${classified.spender} is not allowed`);
+      }
+      if (classified.type === 'other') {
+        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `typed data ${classified.primaryType || '(none)'} is not a recognised payment authorization`);
+      }
+      if (!record) return refusal('no_grant');
+      if (!sameAddress(record.grant.owner, owner)) return refusal('grant_owner_mismatch', grantId);
+
+      const t = now();
+      const totals = await store.totals(grantId, t);
+      const payment: PaymentRequest = {
+        ...classified.payment,
+        from: classified.payment.kind === 'permit2' ? input.wallet : classified.payment.from,
+        host: input.host,
+        decimalsHint: input.decimals,
+      };
+      const decideOptions: DecideOptions = { now: t, revoked: Boolean(record.revoked), assetDecimals: options.assetDecimals };
+      const d = decide(record.grant, totals, payment, decideOptions);
+      if (!d.allow) return { ...d, budgeted: true };
+
+      const reservationId = input.reservationId || classified.authorizationId;
+      const reservation: Reservation = {
+        reservationId,
+        grantId,
+        authorizationId: classified.authorizationId,
+        amountAtomic: payment.amountAtomic.toString(),
+        asset: { network: payment.network, token: payment.token },
+        decimals: d.decimals!,
+        amountUsd: formatUsd(d.amountUsdAtto!),
+        payTo: payment.payTo,
+        host: payment.host,
+        from: payment.from,
+        authorizationNonce: payment.authorizationNonce,
+        kind: payment.kind,
+        status: 'reserved',
+        createdAt: t,
+        releaseAfter: payment.validBefore,
+      };
+      const r = await store.reserve(grantId, reservation, { totalUsd: record.grant.totalLimit, perDayUsd: record.grant.perDayLimit || undefined });
+      if (!r.ok) return { allow: false, budgeted: true, reason: r.reason, remainingUsd: r.remainingUsd, grantId, reservationId };
+      return { allow: true, budgeted: true, remainingUsd: r.remainingUsd, grantId, reservationId };
+    },
+
+    async installGrant(signed) {
+      const owner = signed?.grant ? options.ownerFor(signed.grant.agent) : undefined;
+      if (owner === undefined) return { ok: false, reason: 'grant_owner_mismatch', message: 'no owner is configured for this agent' };
+      const v = await verifyGrant(signed.grant, signed.signature, { domain: options.domain, owner });
+      if (!v.ok) return { ok: false, reason: v.reason, message: v.message };
+      const r = await store.installGrant({ grant: signed.grant, signature: signed.signature }, now());
+      if (!r.ok) return { ok: false, reason: r.reason, message: r.reason === 'grant_nonce_stale' ? 'a grant with an equal or higher nonce is installed' : 'this grant id was revoked' };
+      return { ok: true, view: await view(r.record), replaced: r.replaced };
+    },
+
+    async revokeGrant(signed) {
+      const record = signed?.revocation ? await store.getGrant(signed.revocation.grantId) : undefined;
+      if (!record) return { ok: false, reason: 'not_found', message: 'unknown grant id' };
+      const owner = options.ownerFor(record.grant.agent);
+      if (owner === undefined) return { ok: false, reason: 'grant_owner_mismatch', message: 'no owner is configured for this agent' };
+      const v = await verifyRevocation(signed.revocation, signed.signature, { domain: options.domain, owner });
+      if (!v.ok) return { ok: false, reason: v.reason, message: v.message };
+      const revoked = await store.revokeGrant(record.grant.grantId, signed.revocation.revokedAt, now());
+      return { ok: true, view: await view(revoked) };
+    },
+
+    readGrant: async (grantId) => view(await store.getGrant(grantId)),
+    activeGrant: async (agent) => view(await store.activeGrant(agent)),
+    commit: (reservationId) => store.commit(reservationId),
+    releaseExpired: (isAuthorizationUsed) => store.releaseExpired(now(), isAuthorizationUsed),
+  };
+}
