@@ -65,10 +65,12 @@ run('live: owner-locked budget on Radius testnet', () => {
     const payFetch = createRadiusFetch({ network, signer, maxPerRequest: '$0.10', fetch: counting, onPaymentRequired: signer.observeOffer });
 
     let refusal: RadiusPaymentError | undefined;
-    for (let i = 0; i < 100 && !refusal; i++) {
+    let paid = 0;
+    for (let i = 0; i < 200 && !refusal; i++) {
       try {
         const res = await payFetch(payUrl);
         expect(res.status).toBeLessThan(400);
+        paid += 1;
       } catch (e) {
         if (e instanceof RadiusPaymentError && e.code === 'budget_refused') refusal = e;
         else throw e;
@@ -81,5 +83,6 @@ run('live: owner-locked budget on Radius testnet', () => {
     expect(paidRequests).toBe(before); // refused before any payment header (or transaction) went out
     const v = await proxy.gate.activeGrant('agent');
     expect(budget.parseUsd(v.totals.spentUsd) + budget.parseUsd(v.totals.reservedUsd)).toBeLessThanOrEqual(budget.parseUsd('0.10'));
-  }, 180_000);
+    console.log(`live: ${paid} payments settled, then refused (${(refusal!.details as BudgetRefusalDetails).reason}); reserved ${v.totals.reservedUsd} USD of 0.10 USD, ${v.remainingUsd} USD left; payment headers sent: ${paidRequests}`);
+  }, 600_000);
 });
