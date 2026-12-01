@@ -21,7 +21,17 @@ export interface TypedDataInput {
 }
 
 export type TypedDataClass =
-  | { type: 'payment'; payment: Omit<PaymentRequest, 'host' | 'decimalsHint'>; authorizationId: Hex }
+  | {
+      type: 'payment';
+      payment: Omit<PaymentRequest, 'host' | 'decimalsHint'>;
+      authorizationId: Hex;
+      /**
+       * Permit2 only: who may submit the permit and which contract verifies it. `witness.to` binds
+       * the recipient only when `spender` is a trusted x402 Permit2 proxy contract; any other
+       * spender can pull the tokens anywhere, so the gate checks both against configuration.
+       */
+      permit2?: { spender: `0x${string}`; contract: `0x${string}` };
+    }
   /** An EIP-2612 permit: an allowance, not a payment. */
   | { type: 'permit'; token: `0x${string}`; network: string; spender: `0x${string}`; value: bigint }
   | { type: 'other'; primaryType: string };
@@ -54,7 +64,17 @@ export function classifyTypedData(typedData: TypedDataInput): TypedDataClass {
         },
       };
     }
-    if (primaryType === 'PermitWitnessTransferFrom' && network && isRecord(m.permitted) && isRecord(m.witness) && isAddr(m.permitted.token) && isAddr(m.witness.to)) {
+    if (
+      primaryType === 'PermitWitnessTransferFrom' &&
+      network &&
+      isAddr(domain.verifyingContract) &&
+      isAddr(m.spender) &&
+      isRecord(m.permitted) &&
+      isRecord(m.witness) &&
+      isAddr(m.permitted.token) &&
+      isAddr(m.witness.to) &&
+      hasX402Witness(typedData.types)
+    ) {
       const amount = toBigInt(m.permitted.amount);
       const deadline = toBigInt(m.deadline);
       const nonce = toBigInt(m.nonce);
@@ -62,6 +82,7 @@ export function classifyTypedData(typedData: TypedDataInput): TypedDataClass {
       return {
         type: 'payment',
         authorizationId: authorizationId(typedData),
+        permit2: { spender: getAddress(m.spender), contract: getAddress(domain.verifyingContract) },
         payment: {
           kind: 'permit2',
           network,
@@ -95,6 +116,14 @@ export function authorizationId(typedData: TypedDataInput): Hex {
     primaryType: typedData.primaryType,
     message: typedData.message,
   } as unknown as Parameters<typeof hashTypedData>[0]);
+}
+
+/** The x402 witness: `Witness(address to,uint256 validAfter)`, or with `address facilitator` for `upto`. */
+function hasX402Witness(types: Record<string, unknown>): boolean {
+  const w = types?.Witness;
+  if (!Array.isArray(w)) return false;
+  const sig = w.map((f) => (isRecord(f) ? `${String(f.type)} ${String(f.name)}` : '')).join(',');
+  return sig === 'address to,uint256 validAfter' || sig === 'address to,address facilitator,uint256 validAfter';
 }
 
 function isAddr(v: unknown): v is `0x${string}` {

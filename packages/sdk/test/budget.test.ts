@@ -37,7 +37,9 @@ import {
 const START = 1_900_000_000; // a fixed clock, mid-day UTC
 const cents = (n: number) => BigInt(n) * 10_000n; // 6-decimal atomic
 
-function setup(grantOverrides: Partial<SpendingGrant> = {}, gateOverrides: { assetDecimals?: Record<string, number>; permitSpenders?: string[] } = {}) {
+const PERMIT2 = { contracts: ['0x000000000000000000000000000000000000a002'], spenders: ['0x000000000000000000000000000000000000a003'] };
+
+function setup(grantOverrides: Partial<SpendingGrant> = {}, gateOverrides: { assetDecimals?: Record<string, number>; permitSpenders?: string[]; permit2?: typeof PERMIT2 } = {}) {
   const store = new MemoryBudgetStore();
   const clock = { now: START };
   const gate = createBudgetGate({
@@ -45,6 +47,7 @@ function setup(grantOverrides: Partial<SpendingGrant> = {}, gateOverrides: { ass
     domain: DOMAIN,
     ownerFor: (agent) => (agent === AGENT ? owner.address : undefined),
     now: () => clock.now,
+    permit2: PERMIT2,
     ...gateOverrides,
   });
   const install = async (overrides: Partial<SpendingGrant> = grantOverrides) => {
@@ -193,6 +196,23 @@ describe('allowlists refuse with their own code', () => {
     expect((await pay(permit2(cents(10)))).allow).toBe(true);
     expect(await pay(permit2(cents(11)))).toMatchObject({ reason: 'over_per_payment' });
     expect(await pay(permit2(cents(1), { to: STRANGER }))).toMatchObject({ reason: 'recipient_not_allowed' });
+  });
+
+  it('Permit2 through an untrusted spender or contract is refused (witness.to would not bind)', async () => {
+    const { install, pay } = setup();
+    await install();
+    const viaAttacker = permit2(cents(1));
+    viaAttacker.message.spender = STRANGER;
+    expect(await pay(viaAttacker)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const fakeContract = permit2(cents(1));
+    fakeContract.domain.verifyingContract = STRANGER;
+    expect(await pay(fakeContract)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const oddWitness = permit2(cents(1));
+    (oddWitness.types as Record<string, unknown>).Witness = [{ name: 'to', type: 'address' }];
+    expect(await pay(oddWitness)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const unconfigured = setup({}, { permit2: undefined as never });
+    await unconfigured.install();
+    expect(await unconfigured.pay(permit2(cents(1)))).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
   });
 });
 

@@ -30,6 +30,12 @@ export interface BudgetGateOptions {
    * other permit is refused: an allowance to an arbitrary spender would bypass the budget.
    */
   permitSpenders?: readonly string[];
+  /**
+   * Permit2 payments are allowed only through these, from configuration: `contracts` is the
+   * Permit2 contract (EIP-712 `verifyingContract`), `spenders` the x402 Permit2 proxy contracts
+   * (exact and upto) that enforce the witness recipient. Unset: Permit2 payments are refused.
+   */
+  permit2?: { contracts: readonly string[]; spenders: readonly string[] };
   /** Unix seconds (default: the clock). */
   now?: () => number;
 }
@@ -128,6 +134,11 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       }
       if (classified.type === 'other') {
         return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `typed data ${classified.primaryType || '(none)'} is not a recognised payment authorization`);
+      }
+      if (classified.permit2) {
+        const { spender, contract } = classified.permit2;
+        const trusted = options.permit2 && options.permit2.contracts.some((c) => sameAddress(c, contract)) && options.permit2.spenders.some((s) => sameAddress(s, spender));
+        if (!trusted) return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `Permit2 payment via spender ${spender} is not through a configured x402 Permit2 proxy`);
       }
       if (!record) return refusal('no_grant');
       if (!sameAddress(record.grant.owner, owner)) return refusal('grant_owner_mismatch', grantId);
