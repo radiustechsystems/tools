@@ -57,7 +57,36 @@ async function autoCreateKeystore(cfg: ResolvedConfig): Promise<PrivateKeyAccoun
  */
 let proxyOnce: Promise<ProxySigner> | undefined;
 function loadProxySigner(): Promise<ProxySigner> {
+  assertNoOwnerKey();
   return (proxyOnce ??= proxySigner(proxySignerEnv(process.env)));
+}
+
+/** The variable that holds the owner's key for owner-locked budgets, on the owner's machine only. */
+export const OWNER_KEY_ENV = 'RADIUS_OWNER_PRIVATE_KEY';
+
+/**
+ * The agent credential and the owner key never share a process (ENG-2468). The owner key is what
+ * changes a spending limit; an agent that can read it can raise its own limit.
+ */
+function assertNoOwnerKey(): void {
+  if (process.env[OWNER_KEY_ENV]) {
+    throw new Error(
+      `refusing to load the wallet proxy credential: ${OWNER_KEY_ENV} is set in this process. ` +
+        'The owner key changes spending limits, so it must never be on the agent host, or an agent could raise its own limit. ' +
+        `Unset ${OWNER_KEY_ENV} here and run \`radius-cli budget\` on the owner's machine instead.`,
+    );
+  }
+}
+
+/** True when this process holds the agent's wallet proxy credential (or is configured to use it). */
+export function hasAgentCredential(cfg: ResolvedConfig): boolean {
+  return cfg.wallet === 'proxy' || Boolean(process.env.RADIUS_WALLET_PROXY_AGENT_TOKEN || process.env.RADIUS_WALLET_PROXY_TOKEN);
+}
+
+/** The wallet proxy signer when RADIUS_WALLET=proxy (and no --private-key), for budget context and reports. */
+export async function activeProxySigner(cfg: ResolvedConfig, privateKeyOpt: string | undefined): Promise<ProxySigner | undefined> {
+  if (privateKeyOpt || cfg.wallet !== 'proxy') return undefined;
+  return loadProxySigner();
 }
 
 /** Reset the per-process proxy signer (tests). */
