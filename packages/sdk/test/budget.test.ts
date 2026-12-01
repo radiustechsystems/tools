@@ -48,6 +48,7 @@ function setup(grantOverrides: Partial<SpendingGrant> = {}, gateOverrides: { ass
     ownerFor: (agent) => (agent === AGENT ? owner.address : undefined),
     now: () => clock.now,
     permit2: PERMIT2,
+    releaseGraceSeconds: 0,
     ...gateOverrides,
   });
   const install = async (overrides: Partial<SpendingGrant> = grantOverrides) => {
@@ -342,5 +343,108 @@ describe('decide and classifyTypedData are pure', () => {
     expect(c.payment).toMatchObject({ kind: 'eip3009', network: NETWORK, amountAtomic: cents(4) });
     expect(c.payment.token.toLowerCase()).toBe(TOKEN6);
     expect(c.payment.payTo.toLowerCase()).toBe(SELLER.toLowerCase());
+  });
+});
+
+// -- Regression tests from the bug hunt ---------------------------------------------------------
+describe('bug hunt regressions', () => {
+  const reservationFor = (grantId: string, id: string, usd = '0.04') => ({
+    reservationId: id,
+    grantId,
+    authorizationId: `0x${id.padStart(64, '0').replace(/[^0-9a-f]/g, 'a')}` as `0x${string}`,
+    amountAtomic: '40000',
+    asset: { network: NETWORK, token: TOKEN6 },
+    decimals: 6,
+    amountUsd: usd,
+    payTo: SELLER,
+    from: wallet.address,
+    authorizationNonce: '0x01',
+    kind: 'eip3009' as const,
+    status: 'reserved' as const,
+    createdAt: START,
+    releaseAfter: START + 60,
+  });
+
+  it('a grant replaced by a new id can no longer be reserved against (stale read race)', async () => {
+    const { install, store } = setup();
+    await install();
+    await install({ grantId: 'g-2', nonce: '2' });
+    // A request that read g-1 as active just before the owner replaced it.
+    const r = await store.reserve('g-1', reservationFor('g-1', 'r1'), { totalUsd: '0.60' });
+    expect(r).toMatchObject({ ok: false, reason: 'no_grant' });
+  });
+
+  it('reserve enforces the installed grant limits, not stale limits passed by the caller', async () => {
+    const { install, store } = setup();
+    await install({ totalLimit: '0.60' });
+    await install({ totalLimit: '0.03', nonce: '2' }); // the owner lowers the cap
+    const r = await store.reserve('g-1', reservationFor('g-1', 'r2'), { totalUsd: '0.60' });
+    expect(r).toMatchObject({ ok: false, reason: 'over_total' });
+  });
+
+  it('an agent cannot commit another agent’s reservation', async () => {
+    const { install, pay, gate } = setup();
+    await install();
+    const d = await pay(eip3009(cents(4), { validBefore: START + 60 }));
+    expect(await gate.commit(d.reservationId!, 'someone-else')).toBeUndefined();
+    expect((await gate.activeGrant(AGENT))?.totals).toMatchObject({ spentUsd: '0.00', reservedUsd: '0.04' });
+    expect((await gate.commit(d.reservationId!, AGENT))?.status).toBe('committed');
+  });
+
+  it('refuses payment typed data whose struct definition is not the canonical one', async () => {
+    const { install, pay } = setup();
+    await install();
+    const reordered = eip3009(cents(1));
+    (reordered.types as Record<string, unknown>).TransferWithAuthorization = [...reordered.types.TransferWithAuthorization].reverse();
+    expect(await pay(reordered)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const retyped = eip3009(cents(1));
+    (retyped.types as Record<string, unknown>).TransferWithAuthorization = retyped.types.TransferWithAuthorization.map((f) => (f.name === 'value' ? { ...f, type: 'string' } : f));
+    expect(await pay(retyped)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const oddPermit = permit2(cents(1));
+    (oddPermit.types as Record<string, unknown>).TokenPermissions = [{ name: 'amount', type: 'uint256' }, { name: 'token', type: 'address' }];
+    expect(await pay(oddPermit)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+  });
+
+  it('refuses a custom EIP712Domain type that hides domain fields from the signature', async () => {
+    const { install, pay } = setup();
+    await install();
+    const td = eip3009(cents(1));
+    // The domain object names an allowed token and chain, but the supplied domain type leaves them
+    // out of what is actually signed.
+    (td.types as Record<string, unknown>).EIP712Domain = [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }];
+    expect(await pay(td)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+    const ok = eip3009(cents(1));
+    (ok.types as Record<string, unknown>).EIP712Domain = [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }];
+    expect((await pay(ok)).allow).toBe(true);
+  });
+
+  it('refuses an EIP-3009 authorization whose from is not the wallet', async () => {
+    const { install, pay } = setup();
+    await install();
+    const td = eip3009(cents(1));
+    td.message.from = STRANGER;
+    expect(await pay(td)).toMatchObject({ allow: false, reason: 'operation_not_allowed' });
+  });
+
+  it('does not release a reservation until a grace period after its expiry (clock skew, RPC lag)', async () => {
+    const store = new MemoryBudgetStore();
+    const clock = { now: START };
+    const gate = createBudgetGate({ store, domain: DOMAIN, ownerFor: () => owner.address, now: () => clock.now, releaseGraceSeconds: 300 });
+    await gate.installGrant(await signGrant(baseGrant()));
+    await gate.authorizeTypedData({ agent: AGENT, wallet: wallet.address, typedData: eip3009(cents(4), { validBefore: START + 60 }), host: 'api.seller.test' });
+    clock.now = START + 61;
+    expect(await gate.releaseExpired(async () => false)).toEqual({ released: [], committed: [] });
+    clock.now = START + 361;
+    expect((await gate.releaseExpired(async () => false)).released).toHaveLength(1);
+  });
+
+  it('stores only the signed fields of a grant', async () => {
+    const { gate } = setup();
+    const signed = await signGrant(baseGrant());
+    const padded = { ...signed, grant: { ...signed.grant, note: 'limit is really $100', allow: { ...signed.grant.allow, extra: ['x'] } } };
+    const r = await gate.installGrant(padded as never);
+    expect(r.ok).toBe(true);
+    expect(r.view?.grant).not.toHaveProperty('note');
+    expect(r.view?.grant.allow).not.toHaveProperty('extra');
   });
 });

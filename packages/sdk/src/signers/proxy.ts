@@ -219,6 +219,7 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
     while (pending.length > 0 && now - pending[0].at > 120_000) pending.shift();
     const c = classifyTypedData(typedData as never);
     if (c.type !== 'payment') return {};
+    // One pending offer per signature, oldest first, so concurrent identical offers each keep theirs.
     const i = pending.findIndex((p) => p.payTo === c.payment.payTo.toLowerCase() && p.amount === c.payment.amountAtomic.toString());
     if (i < 0) return {};
     return pending.splice(i, 1)[0].context;

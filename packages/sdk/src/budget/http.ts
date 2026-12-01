@@ -2,7 +2,7 @@
  * The HTTP contract for owner-locked budgets, on web-standard `Request` / `Response` (no I/O of
  * its own). The wallet proxy mounts it; the SDK and CLI tests run the same code in process.
  *
- *   PUT  /grants                 { grant, signature }        owner signature only
+ *   PUT  /grants                 { grant, signature, ifAbsent? }   owner signature only
  *   POST /grants/{id}/revoke     { revocation, signature }   owner signature only
  *   GET  /grants/{id}            agent credential, or an owner read signature in
  *                                `X-Radius-Owner-Read: <readAt>.<signature>`
@@ -61,13 +61,19 @@ export async function handleGrantRoutes(request: Request, options: GrantRoutesOp
   if (parts.length === 1 && request.method === 'PUT') {
     const body = await readJson(request);
     if (!body || !isRecord(body.grant) || typeof body.signature !== 'string') return error(400, 'INVALID_REQUEST', 'PUT /grants needs { grant, signature }');
+    // `ifAbsent` lets a client that believes it is creating a grant fail instead of silently
+    // replacing one it could not read. It can only block an install, never cause one.
+    if (body.ifAbsent === true && typeof body.grant.grantId === 'string' && (await gate.readGrant(body.grant.grantId))) {
+      return error(409, 'GRANT_EXISTS', 'a grant with this id is already installed');
+    }
     const r = await gate.installGrant({ grant: body.grant as never, signature: body.signature as `0x${string}` });
     if (!r.ok) return error(403, 'GRANT_REFUSED', r.message ?? 'grant refused', { reason: r.reason });
     return json(200, { grant: r.view, ...(r.replaced ? { replaced: r.replaced } : {}) });
   }
 
   if (parts.length === 3 && parts[2] === 'revoke' && request.method === 'POST') {
-    const grantId = decodeURIComponent(parts[1]);
+    const grantId = safeDecode(parts[1]);
+    if (grantId === undefined) return error(400, 'INVALID_REQUEST', 'malformed grant id');
     const body = await readJson(request);
     if (!body || !isRecord(body.revocation) || typeof body.signature !== 'string') return error(400, 'INVALID_REQUEST', 'POST /grants/{id}/revoke needs { revocation, signature }');
     if (body.revocation.grantId !== grantId) return error(400, 'INVALID_REQUEST', 'revocation.grantId does not match the path');
@@ -77,7 +83,8 @@ export async function handleGrantRoutes(request: Request, options: GrantRoutesOp
   }
 
   if (parts.length === 2 && request.method === 'GET') {
-    const grantId = decodeURIComponent(parts[1]);
+    const grantId = safeDecode(parts[1]);
+    if (grantId === undefined) return error(400, 'INVALID_REQUEST', 'malformed grant id');
     const v = await gate.readGrant(grantId);
     const authorized = options.isAgentAuthorized(request) || (v ? await ownerRead(request, v, grantId, options, now()) : false);
     if (!authorized) return error(401, 'UNAUTHORIZED', 'reading a grant needs the agent credential or an owner read signature');
@@ -97,6 +104,14 @@ async function ownerRead(request: Request, v: GrantView, grantId: string, option
   const owner = options.ownerFor(v.grant.agent);
   if (!owner) return false;
   return verifyGrantRead({ grantId, owner, readAt }, m[2] as `0x${string}`, { domain: options.domain, owner });
+}
+
+function safeDecode(part: string): string | undefined {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return undefined;
+  }
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown> | undefined> {

@@ -152,6 +152,33 @@ export function validateGrant(grant: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * A copy of a validated grant holding only the fields the owner signed. Anything else in the
+ * request (it is unsigned, so anyone could have added it) is dropped before the grant is stored.
+ */
+export function normalizeGrant(grant: SpendingGrant): SpendingGrant {
+  const out: SpendingGrant = {
+    grantId: grant.grantId,
+    version: 1,
+    owner: getAddress(grant.owner),
+    agent: grant.agent,
+    currency: 'USD',
+    totalLimit: grant.totalLimit,
+    perPaymentLimit: grant.perPaymentLimit,
+    allow: {
+      payTo: grant.allow.payTo.map((p) => getAddress(p)),
+      hosts: [...grant.allow.hosts],
+      networks: [...grant.allow.networks],
+      assets: grant.allow.assets.map((a) => ({ network: a.network, token: getAddress(a.token), decimals: a.decimals })),
+    },
+    nonce: grant.nonce,
+  };
+  if (grant.perDayLimit) out.perDayLimit = grant.perDayLimit;
+  if (grant.notBefore) out.notBefore = grant.notBefore;
+  if (grant.expiresAt) out.expiresAt = grant.expiresAt;
+  return out;
+}
+
 export interface GrantVerification {
   ok: boolean;
   reason?: Extract<ReasonCode, 'grant_invalid' | 'grant_signature_invalid' | 'grant_owner_mismatch'>;

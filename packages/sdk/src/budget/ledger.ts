@@ -69,8 +69,11 @@ export interface BudgetStore {
    * `reservation_conflict`.
    */
   reserve(grantId: string, reservation: Reservation, limits: ReserveLimits): Promise<ReserveResult>;
-  /** Mark a reservation spent (settlement observed). */
-  commit(reservationId: string): Promise<Reservation | undefined>;
+  /**
+   * Mark a reservation spent (settlement observed). With `agent`, only a reservation under one of
+   * that agent's grants is committed, so one agent cannot pin another's reservations.
+   */
+  commit(reservationId: string, agent?: string): Promise<Reservation | undefined>;
   /** Release reservations past `releaseAfter` whose authorization was never used; commit the used ones. */
   releaseExpired(now: number, isAuthorizationUsed: IsAuthorizationUsed): Promise<ReleaseResult>;
 }
@@ -126,7 +129,11 @@ export class BudgetLedger {
   }
 
   reserve(grantId: string, reservation: Reservation, limits: ReserveLimits): ReserveResult {
-    const total = parseUsd(limits.totalUsd);
+    const record = this.state.grants[grantId];
+    // The installed grant is the source of truth. The caller read the grant before this call and
+    // the owner may have lowered or replaced it since, so take the stricter of the two.
+    const total = record ? minBig(parseUsd(limits.totalUsd), parseUsd(record.grant.totalLimit)) : parseUsd(limits.totalUsd);
+    const perDay = strictestPerDay(limits.perDayUsd, record?.grant.perDayLimit);
     const prior = this.state.results[reservation.reservationId];
     if (prior) {
       if (prior.grantId !== grantId || prior.authorizationId !== reservation.authorizationId) {
@@ -134,9 +141,9 @@ export class BudgetLedger {
       }
       return { ...prior.result, replayed: true };
     }
-    const record = this.state.grants[grantId];
     let result: ReserveResult;
-    if (!record) {
+    if (!record || this.state.active[record.grant.agent] !== grantId) {
+      // Unknown, or no longer the agent's installed grant (the owner replaced it).
       result = { ok: false, reason: 'no_grant', remainingUsd: '0.00' };
     } else if (record.revoked) {
       result = { ok: false, reason: 'grant_revoked', remainingUsd: this.remaining(grantId, total, reservation.createdAt) };
@@ -144,7 +151,7 @@ export class BudgetLedger {
       const sums = this.sums(grantId, reservation.createdAt);
       const amount = parseUsd(reservation.amountUsd);
       const used = sums.spent + sums.reserved;
-      if (limits.perDayUsd && sums.today + amount > parseUsd(limits.perDayUsd)) {
+      if (perDay !== undefined && sums.today + amount > perDay) {
         result = { ok: false, reason: 'over_per_day', remainingUsd: formatUsd(nonNegative(total - used)) };
       } else if (used + amount > total) {
         result = { ok: false, reason: 'over_total', remainingUsd: formatUsd(nonNegative(total - used)) };
@@ -158,9 +165,10 @@ export class BudgetLedger {
     return result;
   }
 
-  commit(reservationId: string): Reservation | undefined {
+  commit(reservationId: string, agent?: string): Reservation | undefined {
     const r = this.state.reservations[reservationId];
     if (!r) return undefined;
+    if (agent !== undefined && this.state.grants[r.grantId]?.grant.agent !== agent) return undefined;
     if (r.status === 'reserved') r.status = 'committed';
     return r;
   }
@@ -254,12 +262,21 @@ export class MemoryBudgetStore implements BudgetStore {
   async reserve(grantId: string, reservation: Reservation, limits: ReserveLimits) {
     return this.ledger.reserve(grantId, reservation, limits);
   }
-  async commit(reservationId: string) {
-    return this.ledger.commit(reservationId);
+  async commit(reservationId: string, agent?: string) {
+    return this.ledger.commit(reservationId, agent);
   }
   async releaseExpired(now: number, isAuthorizationUsed: IsAuthorizationUsed) {
     return releaseExpiredOn(this.ledger, now, isAuthorizationUsed);
   }
+}
+
+function minBig(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
+
+function strictestPerDay(passed: string | undefined, stored: string | undefined): bigint | undefined {
+  const values = [passed, stored].filter((v): v is string => Boolean(v)).map(parseUsd);
+  return values.length === 0 ? undefined : values.reduce(minBig);
 }
 
 function nonNegative(v: bigint): bigint {

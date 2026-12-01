@@ -95,7 +95,7 @@ export function createReferenceProxy(budget, options) {
       }
       case 'settled': {
         // The agent may report a settlement: committing only ever keeps budget consumed.
-        if (typeof body.reservationId === 'string') await gate.commit(body.reservationId);
+        if (typeof body.reservationId === 'string') await gate.commit(body.reservationId, alias);
         return json(200, { ok: true });
       }
       default:

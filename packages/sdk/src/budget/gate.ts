@@ -12,7 +12,7 @@
  * flag or message raises, extends or redirects one.
  */
 import { decide, type DecideOptions } from './decide.js';
-import { sameAddress, verifyGrant, verifyRevocation } from './grant.js';
+import { normalizeGrant, sameAddress, verifyGrant, verifyRevocation } from './grant.js';
 import { classifyTypedData, type TypedDataInput } from './payment.js';
 import { formatUsd, parseUsd } from './usd.js';
 import type { BudgetStore, GrantRecord, ReleaseResult, IsAuthorizationUsed } from './ledger.js';
@@ -36,6 +36,12 @@ export interface BudgetGateOptions {
    * (exact and upto) that enforce the witness recipient. Unset: Permit2 payments are refused.
    */
   permit2?: { contracts: readonly string[]; spenders: readonly string[] };
+  /**
+   * Seconds to wait after an authorization's valid-before time before asking the chain whether it
+   * was used (default 300). Covers clock skew between the proxy and the chain, and RPC lag: a
+   * release that runs too early would free budget for a payment that then settles.
+   */
+  releaseGraceSeconds?: number;
   /** Unix seconds (default: the clock). */
   now?: () => number;
 }
@@ -85,7 +91,8 @@ export interface BudgetGate {
   revokeGrant(signed: SignedRevocation): Promise<OwnerActionResult>;
   readGrant(grantId: string): Promise<GrantView | undefined>;
   activeGrant(agent: string): Promise<GrantView | undefined>;
-  commit(reservationId: string): Promise<Reservation | undefined>;
+  /** Commit a reservation. Pass the calling agent so it can only commit its own. */
+  commit(reservationId: string, agent?: string): Promise<Reservation | undefined>;
   releaseExpired(isAuthorizationUsed: IsAuthorizationUsed): Promise<ReleaseResult>;
 }
 
@@ -93,6 +100,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
   const { store } = options;
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   const permitSpenders = options.permitSpenders ?? [];
+  const releaseGrace = options.releaseGraceSeconds ?? 300;
 
   const view = async (record: GrantRecord | undefined): Promise<GrantView | undefined> => {
     if (!record) return undefined;
@@ -140,6 +148,11 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
         const trusted = options.permit2 && options.permit2.contracts.some((c) => sameAddress(c, contract)) && options.permit2.spenders.some((s) => sameAddress(s, spender));
         if (!trusted) return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `Permit2 payment via spender ${spender} is not through a configured x402 Permit2 proxy`);
       }
+      // The wallet signs as itself: an EIP-3009 authorization "from" anyone else is not a payment
+      // by this wallet (and its on-chain "was it used" check would look at the wrong account).
+      if (classified.payment.kind === 'eip3009' && !sameAddress(classified.payment.from, input.wallet)) {
+        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, 'authorization "from" is not this wallet');
+      }
       if (!record) return refusal('no_grant');
       if (!sameAddress(record.grant.owner, owner)) return refusal('grant_owner_mismatch', grantId);
 
@@ -148,14 +161,17 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       const payment: PaymentRequest = {
         ...classified.payment,
         from: classified.payment.kind === 'permit2' ? input.wallet : classified.payment.from,
-        host: input.host,
-        decimalsHint: input.decimals,
+        host: typeof input.host === 'string' && input.host.length <= 253 ? input.host : undefined,
+        decimalsHint: typeof input.decimals === 'number' ? input.decimals : undefined,
       };
       const decideOptions: DecideOptions = { now: t, revoked: Boolean(record.revoked), assetDecimals: options.assetDecimals };
       const d = decide(record.grant, totals, payment, decideOptions);
       if (!d.allow) return { ...d, budgeted: true };
 
-      const reservationId = input.reservationId || classified.authorizationId;
+      // Client-chosen strings are stored: bound them. Anything odd falls back to the
+      // authorization's own hash, which is also a correct idempotency key.
+      const reservationId = typeof input.reservationId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.reservationId) ? input.reservationId : classified.authorizationId;
+      const host = typeof input.host === 'string' && input.host.length <= 253 ? input.host : undefined;
       const reservation: Reservation = {
         reservationId,
         grantId,
@@ -165,7 +181,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
         decimals: d.decimals!,
         amountUsd: formatUsd(d.amountUsdAtto!),
         payTo: payment.payTo,
-        host: payment.host,
+        host,
         from: payment.from,
         authorizationNonce: payment.authorizationNonce,
         kind: payment.kind,
@@ -183,7 +199,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       if (owner === undefined) return { ok: false, reason: 'grant_owner_mismatch', message: 'no owner is configured for this agent' };
       const v = await verifyGrant(signed.grant, signed.signature, { domain: options.domain, owner });
       if (!v.ok) return { ok: false, reason: v.reason, message: v.message };
-      const r = await store.installGrant({ grant: signed.grant, signature: signed.signature }, now());
+      const r = await store.installGrant({ grant: normalizeGrant(signed.grant), signature: signed.signature }, now());
       if (!r.ok) return { ok: false, reason: r.reason, message: r.reason === 'grant_nonce_stale' ? 'a grant with an equal or higher nonce is installed' : 'this grant id was revoked' };
       return { ok: true, view: await view(r.record), replaced: r.replaced };
     },
@@ -201,7 +217,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
 
     readGrant: async (grantId) => view(await store.getGrant(grantId)),
     activeGrant: async (agent) => view(await store.activeGrant(agent)),
-    commit: (reservationId) => store.commit(reservationId),
-    releaseExpired: (isAuthorizationUsed) => store.releaseExpired(now(), isAuthorizationUsed),
+    commit: (reservationId, agent) => store.commit(reservationId, agent),
+    releaseExpired: (isAuthorizationUsed) => store.releaseExpired(now() - releaseGrace, isAuthorizationUsed),
   };
 }
