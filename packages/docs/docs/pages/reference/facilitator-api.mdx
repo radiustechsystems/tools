@@ -23,24 +23,34 @@ Returns the facilitator's supported networks, schemes, and signer addresses.
 
 **Response body:**
 
-| Field                               | Type     | Description                                                                                      |
-| ----------------------------------- | -------- | ------------------------------------------------------------------------------------------------ |
-| `kinds`                             | `array`  | List of supported payment kinds                                                                  |
-| `kinds[].x402Version`               | `number` | Protocol version (`1` or `2`)                                                                    |
-| `kinds[].scheme`                    | `string` | Payment scheme (for example, `exact`)                                                            |
-| `kinds[].network`                   | `string` | CAIP-2 network identifier                                                                        |
-| `kinds[].extra`                     | `object` | Scheme-specific metadata                                                                         |
-| `kinds[].extra.assetTransferMethod` | `string` | Transfer method: `permit2` (Radius) or `erc2612` (Stablecoin.xyz)                                |
-| `kinds[].extra.name`                | `string` | ERC-2612 permit domain name                                                                      |
-| `kinds[].extra.version`             | `string` | ERC-2612 permit domain version                                                                   |
-| `extensions`                        | `array`  | Supported protocol extensions (for example, `eip2612GasSponsoring` for gasless Permit2 approval) |
-| `signers`                           | `object` | Map of CAIP-2 patterns to signer addresses                                                       |
+| Field                               | Type     | Description                                                                                                                     |
+| ----------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `kinds`                             | `array`  | List of supported payment kinds                                                                                                 |
+| `kinds[].x402Version`               | `number` | Protocol version (`1` or `2`)                                                                                                   |
+| `kinds[].scheme`                    | `string` | Payment scheme (for example, `exact`)                                                                                           |
+| `kinds[].network`                   | `string` | CAIP-2 network identifier                                                                                                       |
+| `kinds[].extra`                     | `object` | Scheme-specific metadata                                                                                                        |
+| `kinds[].extra.assetTransferMethod` | `string` | Transfer method: `eip3009` or `permit2` (Radius), or `erc2612` (Stablecoin.xyz)                                                 |
+| `kinds[].extra.name`                | `string` | EIP-712 domain name of the token (also the permit domain)                                                                       |
+| `kinds[].extra.version`             | `string` | EIP-712 domain version of the token (also the permit domain)                                                                    |
+| `extensions`                        | `array`  | Supported protocol extensions (for example, `eip2612GasSponsoring` for gasless Permit2 approval, which applies to Permit2 only) |
+| `signers`                           | `object` | Map of CAIP-2 patterns to signer addresses                                                                                      |
 
 **Example response (Radius mainnet facilitator):**
 
 ```json
 {
   "kinds": [
+    {
+      "x402Version": 2,
+      "scheme": "exact",
+      "network": "eip155:723487",
+      "extra": {
+        "assetTransferMethod": "eip3009",
+        "name": "Stable Coin",
+        "version": "1"
+      }
+    },
     {
       "x402Version": 2,
       "scheme": "exact",
@@ -59,7 +69,7 @@ Returns the facilitator's supported networks, schemes, and signer addresses.
 
 The Radius testnet facilitator (`https://facilitator.testnet.radiustech.xyz/supported`) returns an equivalent response with `"network": "eip155:72344"`.
 
-`assetTransferMethod` is `"permit2"` for the Radius facilitator or `"erc2612"` for Stablecoin.xyz. The `"eip2612GasSponsoring"` extension means the facilitator handles the one-time Permit2 approval gaslessly if the payer hasn't already approved the Permit2 contract.
+The Radius facilitators list one `exact` kind per transfer method, `eip3009` first, then `permit2`, and `radius-sdk` offers the first. `assetTransferMethod` is `"erc2612"` for Stablecoin.xyz. The `"eip2612GasSponsoring"` extension applies to the `permit2` kind: the facilitator handles the one-time Permit2 approval gaslessly if the payer hasn't already approved the Permit2 contract. An `eip3009` payment needs no approval, so `radius-sdk` declares the extension only in a 402 that carries a `permit2` offer.
 
 **Example request:**
 
@@ -77,40 +87,40 @@ Verifies a payment signature without settling on-chain. Use this endpoint to val
 
 The server passes the decoded `PAYMENT-SIGNATURE` value directly as `paymentPayload` and adds a `paymentRequirements` object built from its own config:
 
-| Field                                              | Type     | Description                                                                                                 |
-| -------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
-| `x402Version`                                      | `number` | Protocol version (`2`)                                                                                      |
-| `paymentPayload`                                   | `object` | The decoded client payload from the `PAYMENT-SIGNATURE` header                                              |
-| `paymentPayload.x402Version`                       | `number` | Protocol version (`2`)                                                                                      |
-| `paymentPayload.resource`                          | `object` | (Optional) Resource info echoed from the 402 response                                                       |
-| `paymentPayload.accepted`                          | `object` | The payment method the client selected                                                                      |
-| `paymentPayload.accepted.scheme`                   | `string` | Payment scheme (for example, `exact`)                                                                       |
-| `paymentPayload.accepted.network`                  | `string` | CAIP-2 network identifier                                                                                   |
-| `paymentPayload.accepted.amount`                   | `string` | Payment amount in raw token units                                                                           |
-| `paymentPayload.accepted.asset`                    | `string` | ERC-20 token contract address                                                                               |
-| `paymentPayload.accepted.payTo`                    | `string` | Recipient address                                                                                           |
-| `paymentPayload.accepted.maxTimeoutSeconds`        | `number` | Maximum time the payment is valid                                                                           |
-| `paymentPayload.accepted.extra`                    | `object` | Scheme-specific metadata                                                                                    |
-| `paymentPayload.payload`                           | `object` | Signed authorization data                                                                                   |
-| `paymentPayload.payload.signature`                 | `string` | Single 65-byte hex-encoded signature                                                                        |
-| `paymentPayload.payload.authorization`             | `object` | EIP-2612 permit fields                                                                                      |
-| `paymentPayload.payload.authorization.from`        | `string` | Payer address                                                                                               |
-| `paymentPayload.payload.authorization.to`          | `string` | Spender address (for EIP-2612 flows: the settlement wallet; for Permit2 flows: the `x402ExactPermit2Proxy`) |
-| `paymentPayload.payload.authorization.value`       | `string` | Payment amount in raw token units                                                                           |
-| `paymentPayload.payload.authorization.validAfter`  | `string` | Earliest valid timestamp                                                                                    |
-| `paymentPayload.payload.authorization.validBefore` | `string` | Latest valid timestamp                                                                                      |
-| `paymentPayload.payload.authorization.nonce`       | `string` | Unique nonce for replay protection                                                                          |
-| `paymentPayload.extensions`                        | `object` | (Optional) Protocol extensions data                                                                         |
-| `paymentRequirements`                              | `object` | Expected payment parameters from the server config                                                          |
-| `paymentRequirements.scheme`                       | `string` | Payment scheme (for example, `exact`)                                                                       |
-| `paymentRequirements.network`                      | `string` | CAIP-2 network identifier                                                                                   |
-| `paymentRequirements.amount`                       | `string` | Required amount in raw token units                                                                          |
-| `paymentRequirements.asset`                        | `string` | ERC-20 token contract address                                                                               |
-| `paymentRequirements.payTo`                        | `string` | Expected recipient address                                                                                  |
-| `paymentRequirements.maxTimeoutSeconds`            | `number` | Maximum time the payment is valid                                                                           |
-| `paymentRequirements.extra`                        | `object` | Token permit domain metadata                                                                                |
+| Field                                              | Type     | Description                                                          |
+| -------------------------------------------------- | -------- | -------------------------------------------------------------------- |
+| `x402Version`                                      | `number` | Protocol version (`2`)                                               |
+| `paymentPayload`                                   | `object` | The decoded client payload from the `PAYMENT-SIGNATURE` header       |
+| `paymentPayload.x402Version`                       | `number` | Protocol version (`2`)                                               |
+| `paymentPayload.resource`                          | `object` | (Optional) Resource info echoed from the 402 response                |
+| `paymentPayload.accepted`                          | `object` | The payment method the client selected                               |
+| `paymentPayload.accepted.scheme`                   | `string` | Payment scheme (for example, `exact`)                                |
+| `paymentPayload.accepted.network`                  | `string` | CAIP-2 network identifier                                            |
+| `paymentPayload.accepted.amount`                   | `string` | Payment amount in raw token units                                    |
+| `paymentPayload.accepted.asset`                    | `string` | ERC-20 token contract address                                        |
+| `paymentPayload.accepted.payTo`                    | `string` | Recipient address                                                    |
+| `paymentPayload.accepted.maxTimeoutSeconds`        | `number` | Maximum time the payment is valid                                    |
+| `paymentPayload.accepted.extra`                    | `object` | Scheme-specific metadata                                             |
+| `paymentPayload.payload`                           | `object` | Signed authorization data                                            |
+| `paymentPayload.payload.signature`                 | `string` | Single 65-byte hex-encoded signature                                 |
+| `paymentPayload.payload.authorization`             | `object` | EIP-3009 authorization                                               |
+| `paymentPayload.payload.authorization.from`        | `string` | Payer address                                                        |
+| `paymentPayload.payload.authorization.to`          | `string` | Recipient address (for EIP-3009: the `payTo` address)                |
+| `paymentPayload.payload.authorization.value`       | `string` | Payment amount in raw token units                                    |
+| `paymentPayload.payload.authorization.validAfter`  | `string` | Earliest valid timestamp                                             |
+| `paymentPayload.payload.authorization.validBefore` | `string` | Latest valid timestamp                                               |
+| `paymentPayload.payload.authorization.nonce`       | `string` | Unique nonce for replay protection (a random `bytes32` for EIP-3009) |
+| `paymentPayload.extensions`                        | `object` | (Optional) Protocol extensions data                                  |
+| `paymentRequirements`                              | `object` | Expected payment parameters from the server config                   |
+| `paymentRequirements.scheme`                       | `string` | Payment scheme (for example, `exact`)                                |
+| `paymentRequirements.network`                      | `string` | CAIP-2 network identifier                                            |
+| `paymentRequirements.amount`                       | `string` | Required amount in raw token units                                   |
+| `paymentRequirements.asset`                        | `string` | ERC-20 token contract address                                        |
+| `paymentRequirements.payTo`                        | `string` | Expected recipient address                                           |
+| `paymentRequirements.maxTimeoutSeconds`            | `number` | Maximum time the payment is valid                                    |
+| `paymentRequirements.extra`                        | `object` | Token EIP-712 domain metadata                                        |
 
-When using a Permit2-based facilitator, the payment payload uses `permit2Authorization` instead of `authorization`, with different fields (`permitted`, `spender`, `witness`). The `/verify` and `/settle` request format is the same — the facilitator interprets the payload based on the `assetTransferMethod`. See the [x402 exact EVM scheme spec](https://github.com/coinbase/x402/blob/main/specs/schemes/exact/scheme_exact_evm.md) for the Permit2 payload structure.
+For a Permit2 payment, the payment payload uses `permit2Authorization` instead of `authorization`, with different fields (`permitted`, `spender`, `witness`). The `/verify` and `/settle` request format is the same — the facilitator picks the transfer method from the payload shape: `authorization` is EIP-3009, `permit2Authorization` is Permit2. `eip3009` verification checks `authorizationState` and the payer's balance without simulating the transfer, so a token-side revert shows at settlement. See the [x402 exact EVM scheme spec](https://github.com/coinbase/x402/blob/main/specs/schemes/exact/scheme_exact_evm.md) for the Permit2 payload structure.
 
 **Response body:**
 
@@ -122,9 +132,9 @@ When using a Permit2-based facilitator, the payment payload uses `permit2Authori
 | `invalidMessage` | `string`  | (Optional) Human-readable failure message                              |
 | `extensions`     | `object`  | (Optional) Protocol extensions data                                    |
 
-**Example request (EIP-2612 payload format):**
+**Example request (EIP-3009 payload format):**
 
-The example below uses the EIP-2612 `authorization` format. For the Permit2 `permit2Authorization` format used with the Radius facilitator, see the [x402 exact EVM scheme spec](https://github.com/coinbase/x402/blob/main/specs/schemes/exact/scheme_exact_evm.md).
+The example below uses the EIP-3009 `authorization` format. For the Permit2 `permit2Authorization` format, see the [x402 exact EVM scheme spec](https://github.com/coinbase/x402/blob/main/specs/schemes/exact/scheme_exact_evm.md).
 
 ```bash
 curl -X POST https://facilitator.radiustech.xyz/verify \
@@ -141,7 +151,7 @@ curl -X POST https://facilitator.radiustech.xyz/verify \
         "payTo": "{{MERCHANT_ADDRESS}}",
         "maxTimeoutSeconds": 300,
         "extra": {
-          "assetTransferMethod": "erc2612",
+          "assetTransferMethod": "eip3009",
           "name": "Stable Coin",
           "version": "1"
         }
@@ -153,7 +163,7 @@ curl -X POST https://facilitator.radiustech.xyz/verify \
           "to": "{{MERCHANT_ADDRESS}}",
           "value": "100",
           "validAfter": "0",
-          "validBefore": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+          "validBefore": "{{VALID_BEFORE}}",
           "nonce": "{{NONCE}}"
         }
       }
@@ -165,7 +175,7 @@ curl -X POST https://facilitator.radiustech.xyz/verify \
       "asset": "0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb",
       "payTo": "{{MERCHANT_ADDRESS}}",
       "maxTimeoutSeconds": 300,
-      "extra": { "name": "Stable Coin", "version": "1" }
+      "extra": { "assetTransferMethod": "eip3009", "name": "Stable Coin", "version": "1" }
     }
   }'
 ```
@@ -186,9 +196,9 @@ curl -X POST https://facilitator.radiustech.xyz/verify \
 
 ### `POST /settle`
 
-Settles a verified payment on-chain. The request body matches the `/verify` endpoint. On success, the facilitator submits the permit and transfer transactions to Radius and returns the transaction hash.
+Settles a verified payment on-chain. The request body matches the `/verify` endpoint. On success, the facilitator submits the settlement transaction to Radius and returns the transaction hash.
 
-**Request body:** Same as [`POST /verify`](#post-verify). For EIP-2612 flows, the facilitator splits the signature into `v`, `r`, `s` internally when calling the on-chain `permit()` function. For Permit2 flows, the facilitator forwards the signature to the `x402ExactPermit2Proxy` contract.
+**Request body:** Same as [`POST /verify`](#post-verify). For EIP-3009 payments, the facilitator splits the signature into `v`, `r`, `s` internally and settles with one `transferWithAuthorization` call on the token, paying the gas. For Permit2 flows, the facilitator forwards the signature to the `x402ExactPermit2Proxy` contract.
 
 **Response body:**
 
@@ -202,7 +212,7 @@ Settles a verified payment on-chain. The request body matches the `/verify` endp
 | `errorMessage` | `string`  | (Optional) Human-readable failure message                              |
 | `extensions`   | `object`  | (Optional) Protocol extensions data                                    |
 
-**Example request (EIP-2612 payload format):**
+**Example request (EIP-3009 payload format):**
 
 ```bash
 curl -X POST https://facilitator.radiustech.xyz/settle \
@@ -219,7 +229,7 @@ curl -X POST https://facilitator.radiustech.xyz/settle \
         "payTo": "{{MERCHANT_ADDRESS}}",
         "maxTimeoutSeconds": 300,
         "extra": {
-          "assetTransferMethod": "erc2612",
+          "assetTransferMethod": "eip3009",
           "name": "Stable Coin",
           "version": "1"
         }
@@ -231,7 +241,7 @@ curl -X POST https://facilitator.radiustech.xyz/settle \
           "to": "{{MERCHANT_ADDRESS}}",
           "value": "100",
           "validAfter": "0",
-          "validBefore": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+          "validBefore": "{{VALID_BEFORE}}",
           "nonce": "{{NONCE}}"
         }
       }
@@ -243,7 +253,7 @@ curl -X POST https://facilitator.radiustech.xyz/settle \
       "asset": "0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb",
       "payTo": "{{MERCHANT_ADDRESS}}",
       "maxTimeoutSeconds": 300,
-      "extra": { "name": "Stable Coin", "version": "1" }
+      "extra": { "assetTransferMethod": "eip3009", "name": "Stable Coin", "version": "1" }
     }
   }'
 ```
@@ -306,9 +316,9 @@ interface X402Config {
   amount: string;
   /** Optional API key for the facilitator */
   facilitatorApiKey?: string;
-  /** ERC-2612 permit domain name (default: "Stable Coin") */
+  /** EIP-712 domain name of the token (default: "Stable Coin") */
   tokenName?: string;
-  /** ERC-2612 permit domain version (default: "1") */
+  /** EIP-712 domain version of the token (default: "1") */
   tokenVersion?: string;
   /** HTTP header carrying the payment (default: "PAYMENT-SIGNATURE") */
   paymentHeader?: string;
@@ -405,32 +415,73 @@ A `502` means the facilitator failed or could not be reached. It does not mean t
 
 ## Facilitators supporting Radius
 
-| Facilitator              | URL                                                                                                 | Radius networks   | Notes                                                                                                             |
-| ------------------------ | --------------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Radius** (recommended) | Mainnet: `https://facilitator.radiustech.xyz` Testnet: `https://facilitator.testnet.radiustech.xyz` | Mainnet + Testnet | First-party, Permit2 + gas sponsoring, v2                                                                         |
-| Stablecoin.xyz           | `https://x402.stablecoin.xyz`                                                                       | Mainnet + Testnet | SBC via `erc2612`, v1 and v2; not payable by `radius-sdk` or `radius-cli`, so not a failover for Permit2 payments |
-| Middlebit                | `https://middlebit.com`                                                                             | Mainnet           | Middleware layer, uses Stablecoin.xyz for settlement                                                              |
+| Facilitator              | URL                                                                                                 | Radius networks   | Notes                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Radius** (recommended) | Mainnet: `https://facilitator.radiustech.xyz` Testnet: `https://facilitator.testnet.radiustech.xyz` | Mainnet + Testnet | First-party, EIP-3009 and Permit2, gas sponsoring, v2                                                                  |
+| Stablecoin.xyz           | `https://x402.stablecoin.xyz`                                                                       | Mainnet + Testnet | SBC via `erc2612`, v1 and v2; not payable by `radius-sdk` or `radius-cli`, so not a failover for `radius-sdk` payments |
+| Middlebit                | `https://middlebit.com`                                                                             | Mainnet           | Middleware layer, uses Stablecoin.xyz for settlement                                                                   |
 
 ## Network reference
 
-| Property              | Mainnet                                      | Testnet                                      |
-| --------------------- | -------------------------------------------- | -------------------------------------------- |
-| Chain ID              | `723487`                                     | `72344`                                      |
-| CAIP-2                | `eip155:723487`                              | `eip155:72344`                               |
-| SBC token             | `0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb` | `0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb` |
-| SBC decimals          | 6                                            | 6                                            |
-| Permit domain name    | `Stable Coin`                                | `Stable Coin`                                |
-| Permit domain version | `1`                                          | `1`                                          |
+| Property               | Mainnet                                      | Testnet                                      |
+| ---------------------- | -------------------------------------------- | -------------------------------------------- |
+| Chain ID               | `723487`                                     | `72344`                                      |
+| CAIP-2                 | `eip155:723487`                              | `eip155:72344`                               |
+| SBC token              | `0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb` | `0x33ad9e4bd16b69b5bfded37d8b5d9ff9aba014fb` |
+| SBC decimals           | 6                                            | 6                                            |
+| EIP-712 domain name    | `Stable Coin`                                | `Stable Coin`                                |
+| EIP-712 domain version | `1`                                          | `1`                                          |
 
 Raw token units use 6 decimals. A `value` of `"100"` equals 0.0001 SBC. A `value` of `"1000000"` equals 1 SBC.
 
+The Radius facilitator also settles on Tempo, in OpenUSD (OUSD; not Origin Dollar, which uses the same symbol on Ethereum). Tempo's tokens have EIP-2612 `permit` but no EIP-3009, so payments there are Permit2 with the `eip2612GasSponsoring` extension, and a paying agent needs only OUSD: no gas token and no approval transaction.
+
+| Property               | Tempo                                        | Tempo Moderato (testnet)                     |
+| ---------------------- | -------------------------------------------- | -------------------------------------------- |
+| Chain ID               | `4217`                                       | `42431`                                      |
+| CAIP-2                 | `eip155:4217`                                | `eip155:42431`                               |
+| OpenUSD (OUSD) token   | `0x20c0000000000000000000006a37da5c996874be` | `0x20c0000000000000000000006a37da5c996874be` |
+| OUSD decimals          | 6                                            | 6                                            |
+| EIP-712 domain name    | `OpenUSD`                                    | `OpenUSD`                                    |
+| EIP-712 domain version | `1`                                          | `1`                                          |
+| Transfer methods       | `permit2`                                    | `permit2`                                    |
+
+Stock x402 clients pay on Tempo without any Radius code: `@x402/fetch` with `@x402/evm` (2.29 or later) and a plain viem account signs the Permit2 authorization and the sponsored permit from the `extra` fields of the requirement, so the first payment from a fresh wallet needs no approval transaction. One setting is required: OUSD is not in the client's built-in asset table, and its spend controls refuse tokens that are not listed there, so add it to `allowedAssets` (SBC on Radius mainnet and testnet is in the table already):
+
+```typescript
+import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
+import { ExactEvmScheme, toClientEvmSigner } from '@x402/evm';
+
+const client = new x402Client().register('eip155:4217', new ExactEvmScheme(toClientEvmSigner(account, publicClient))).setSpendControls({
+  allowedAssets: [{ network: 'eip155:4217', asset: '0x20c0000000000000000000006a37da5c996874be' }],
+});
+const fetchWithPay = wrapFetchWithPayment(fetch, client);
+```
+
+OUSD is issued on Tempo by Open Standard through Bridge, and businesses mint and redeem it there or through partners such as BVNK; see [Tempo's announcement](https://tempo.xyz/blog/open-usd-ousd/). On Moderato, the `tempo_fundAddress` JSON-RPC method funds any address with test OUSD.
+
+## Held payments
+
+A Tempo account can give itself a receive policy (TIP-403) saying which tokens, or which senders, it accepts. A transfer such a policy rejects does not revert: the transaction succeeds, the token credits Tempo's ReceivePolicyGuard (`0xb10c000000000000000000000000000000000000`) instead of the recipient, and the recipient gets nothing.
+
+The facilitator guards against this twice:
+
+- `/verify` asks Tempo's policy registry whether the recipient can receive the token from the payer, and refuses the payment with `invalidReason` starting `Recipient can't receive` when not. The payment is never sent. The cause is the seller's wallet, so pay another entry in `accepts` if there is one, and tell the seller their Tempo address rejects OUSD.
+- If the policy changed between verify and settle, `/settle` answers `success: false` with `errorReason` `payment_held_by_receive_policy`, the transaction hash, and an `errorMessage` saying what happened.
+
+A held payment is held, not lost. The amount sits in the ReceivePolicyGuard under the recipient's address, and the payer (or the recipient's recovery authority) claims it back from the guard with Tempo's tooling. Do not retry the payment to the same recipient: it would be held again until they change their policy. If you need help recovering a held amount, contact Radius support with the transaction hash.
+
 ## Troubleshooting
 
-| Error                            | Cause                                                | Action                                            |
-| -------------------------------- | ---------------------------------------------------- | ------------------------------------------------- |
-| `"No available wallets in pool"` | Facilitator settlement wallets temporarily exhausted | Retry after 1-2s; contact operator if persistent  |
-| HTTP `502`                       | Facilitator failed or unreachable                    | Check whether the payment settled before retrying |
-| `"Permit expired"`               | Payment deadline passed                              | Client re-signs with fresh deadline               |
+| Error                            | Cause                                                                               | Action                                                                                       |
+| -------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `"No available wallets in pool"` | Facilitator settlement wallets temporarily exhausted                                | Retry after 1-2s; contact operator if persistent                                             |
+| HTTP `502`                       | Facilitator failed or unreachable                                                   | Check whether the payment settled before retrying                                            |
+| `EIP3009: authorization is used` | The authorization nonce was already settled or canceled                             | Check whether the first payment settled before signing a new one                             |
+| `EIP3009: invalid signature`     | The signature does not match the token's EIP-712 domain or the authorization fields | Sign with the `name` and `version` from the offer's `extra`, and the exact offer fields      |
+| `"Permit expired"`               | Payment deadline (`validBefore`) passed                                             | Client re-signs with fresh deadline                                                          |
+| `Recipient can't receive OUSD…`  | The seller's Tempo address has a receive policy that rejects the token or the payer | Pay another entry in `accepts`; tell the seller (see [Held payments](#held-payments))        |
+| `payment_held_by_receive_policy` | The transfer mined but the recipient's receive policy diverted it to the guard      | Don't retry the same recipient; reclaim from the guard (see [Held payments](#held-payments)) |
 
 See [x402 payments — Troubleshooting](/build/x402#troubleshooting) for details.
 
