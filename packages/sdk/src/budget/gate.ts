@@ -65,8 +65,12 @@ export interface GateDecision extends BudgetDecision {
 }
 
 export interface GrantView {
+  /**
+   * The grant, without the owner's signature. Installing a grant needs nothing but that
+   * signature, so returning it would let whoever can read a grant (the agent) carry it to another
+   * proxy that shares the domain name, owner and alias.
+   */
   grant: GrantRecord['grant'];
-  signature: GrantRecord['signature'];
   installedAt: number;
   revoked: boolean;
   totals: LedgerTotals;
@@ -94,6 +98,14 @@ export interface BudgetGate {
   /** Commit a reservation. Pass the calling agent so it can only commit its own. */
   commit(reservationId: string, agent?: string): Promise<Reservation | undefined>;
   releaseExpired(isAuthorizationUsed: IsAuthorizationUsed): Promise<ReleaseResult>;
+  /**
+   * Call after the signer ran for an allowed payment. `signed: true` returns false when the
+   * reservation was cancelled meanwhile: discard the signature. `signed: false` (the signer
+   * failed and returned nothing) gives the budget back.
+   */
+  finishSigning(reservationId: string, signed: boolean): Promise<boolean>;
+  /** Fold settled reservations from before today into their grants. Returns how many were dropped. */
+  compact(): Promise<number>;
 }
 
 export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
@@ -109,7 +121,6 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
     const total = parseUsd(record.grant.totalLimit);
     return {
       grant: record.grant,
-      signature: record.signature,
       installedAt: record.installedAt,
       revoked: Boolean(record.revoked),
       totals,
@@ -219,5 +230,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
     activeGrant: async (agent) => view(await store.activeGrant(agent)),
     commit: (reservationId, agent) => store.commit(reservationId, agent),
     releaseExpired: (isAuthorizationUsed) => store.releaseExpired(now() - releaseGrace, isAuthorizationUsed),
+    finishSigning: (reservationId, signed) => store.finishSigning(reservationId, signed),
+    compact: () => store.compact(now()),
   };
 }

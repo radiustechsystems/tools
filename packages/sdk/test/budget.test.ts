@@ -448,3 +448,68 @@ describe('bug hunt regressions', () => {
     expect(r.view?.grant.allow).not.toHaveProperty('extra');
   });
 });
+
+// -- Second bug hunt -------------------------------------------------------------------------------
+describe('second bug hunt regressions', () => {
+  it('a signing that failed at the provider gives the budget back; one that succeeded cannot be cancelled', async () => {
+    const { install, pay, gate } = setup();
+    await install();
+    const failed = await pay(eip3009(cents(4)), { reservationId: 'r-fail' });
+    expect(failed.allow).toBe(true);
+    // The provider threw: no signature left the proxy.
+    await gate.finishSigning('r-fail', false);
+    expect((await gate.activeGrant(AGENT))?.totals.reservedUsd).toBe('0.00');
+
+    const td = eip3009(cents(4));
+    await pay(td, { reservationId: 'r-ok' });
+    expect(await gate.finishSigning('r-ok', true)).toBe(true);
+    // A later replay of the same request fails at the provider: the signature already left, keep it counted.
+    await pay(td, { reservationId: 'r-ok' });
+    await gate.finishSigning('r-ok', false);
+    expect((await gate.activeGrant(AGENT))?.totals.reservedUsd).toBe('0.04');
+  });
+
+  it('two concurrent requests for one reservation: a cancel by the first stops the second from releasing a signature', async () => {
+    const { install, pay, gate } = setup();
+    await install();
+    const td = eip3009(cents(4));
+    const a = await pay(td, { reservationId: 'r-race' });
+    const b = await pay(td, { reservationId: 'r-race' });
+    expect(a.allow && b.allow).toBe(true);
+    await gate.finishSigning('r-race', false); // request A: provider failed, budget returned
+    // Request B's provider call succeeded, but it must not hand out a signature for a cancelled reservation.
+    expect(await gate.finishSigning('r-race', true)).toBe(false);
+    expect((await gate.activeGrant(AGENT))?.totals.reservedUsd).toBe('0.00');
+  });
+
+  it('compaction folds old settled reservations into the grant and keeps every total the same', async () => {
+    const { install, pay, gate, store, clock } = setup();
+    await install({ perDayLimit: '0.30' });
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push((await pay(eip3009(cents(4), { validBefore: START + 60 }))).reservationId!);
+    await gate.commit(ids[0], AGENT);
+    await gate.commit(ids[1], AGENT);
+    clock.now = START + 61;
+    await gate.releaseExpired(async (r) => r.reservationId === ids[2]); // ids[2] used → committed; 3 and 4 released
+    const before = await gate.activeGrant(AGENT);
+    expect(before?.totals).toMatchObject({ spentUsd: '0.12', reservedUsd: '0.00' });
+
+    // Same day: nothing is compacted (the per-day total still needs the records).
+    expect(await gate.compact()).toBe(0);
+    clock.now = START + 2 * 86_400;
+    const today = await pay(eip3009(cents(5)));
+    expect(await gate.compact()).toBe(5);
+    expect(Object.keys(store.ledger.state.reservations)).toEqual([today.reservationId]);
+    expect((await gate.activeGrant(AGENT))?.totals).toMatchObject({ spentUsd: '0.12', reservedUsd: '0.05', todayUsd: '0.05' });
+    // The archived spend survives the owner updating the grant.
+    await install({ perDayLimit: '0.30', totalLimit: '0.70', nonce: '2' });
+    expect((await gate.activeGrant(AGENT))?.remainingUsd).toBe('0.53');
+  });
+
+  it('rejects grant times that are not plausible unix seconds', async () => {
+    const { gate } = setup();
+    const ms = await signGrant(baseGrant({ expiresAt: Date.now() + 86_400_000 }));
+    expect(await gate.installGrant(ms)).toMatchObject({ ok: false, reason: 'grant_invalid' });
+  });
+});
+

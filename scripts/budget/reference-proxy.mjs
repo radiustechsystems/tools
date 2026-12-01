@@ -18,6 +18,7 @@
  *   permitSpenders?: string[],
  *   assetDecimals?: Record<string, number>,
  *   now?: () => number,
+ *   signTypedData?: (typedData: unknown) => Promise<string>,
  *   url?: string,
  * }} options
  */
@@ -80,7 +81,18 @@ export function createReferenceProxy(budget, options) {
           decimals: typeof b.decimals === 'number' ? b.decimals : undefined,
         });
         if (!d.allow) return json(403, budget.budgetRefusal(d));
-        const signature = await agent.account.signTypedData(body.typedData);
+        let signature;
+        try {
+          signature = await (options.signTypedData ?? ((td) => agent.account.signTypedData(td)))(body.typedData);
+        } catch (e) {
+          // No signature left the proxy: give the budget back.
+          if (d.reservationId) await gate.finishSigning(d.reservationId, false);
+          return error(502, 'PROVIDER_ERROR', `signer failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        // Confirm before the signature leaves: a concurrent request may have cancelled the reservation.
+        if (d.budgeted && d.reservationId && !(await gate.finishSigning(d.reservationId, true))) {
+          return error(409, 'RESERVATION_CANCELLED', 'the reservation was cancelled by a failed concurrent request; retry');
+        }
         const report = budget.budgetReport(d);
         return json(200, { provider: 'local', alias, signature, ...(report ? { budget: report } : {}) });
       }

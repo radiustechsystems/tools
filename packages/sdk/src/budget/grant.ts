@@ -136,7 +136,8 @@ export function validateGrant(grant: unknown): string | undefined {
   }
   for (const key of ['notBefore', 'expiresAt'] as const) {
     const v = g[key];
-    if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0)) return `${key} must be unix seconds`;
+    // Above 1e11 is past the year 5000: almost certainly milliseconds, which would never expire.
+    if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > 100_000_000_000)) return `${key} must be unix seconds`;
   }
   if (typeof g.nonce !== 'string' || !/^(0|[1-9][0-9]{0,76})$/.test(g.nonce)) return 'nonce must be a decimal integer string';
   const a = g.allow;

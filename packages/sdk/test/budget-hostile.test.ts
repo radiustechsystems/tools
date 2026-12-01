@@ -121,7 +121,11 @@ describe('randomized ledger invariant', () => {
           const amount = BigInt(1 + rnd(120_000));
           const td = rnd(2) ? eip3009(amount, { validBefore: clock.now + 30 + rnd(300) }) : permit2(amount, { deadline: clock.now + 30 + rnd(300) });
           const batch = Array.from({ length: 1 + rnd(4) }, () => gate.authorizeTypedData({ agent: AGENT, wallet: wallet.address, typedData: td, host: 'api.seller.test', reservationId: rnd(3) ? undefined : `r${rnd(5)}` }));
-          for (const d of await Promise.all(batch)) if (d.allow && rnd(2)) used.add(d.reservationId!);
+          for (const d of await Promise.all(batch)) {
+            if (!d.allow) continue;
+            await gate.finishSigning(d.reservationId!, true);
+            if (rnd(2)) used.add(d.reservationId!);
+          }
         } else if (op === 6) {
           nonce += 1;
           const next = ['0.50', '0.80', '1.20'][rnd(3)];
@@ -130,16 +134,27 @@ describe('randomized ledger invariant', () => {
         } else if (op === 7) {
           const ids = Object.keys(store.ledger.state.reservations);
           if (ids.length) await gate.commit(ids[rnd(ids.length)], AGENT);
-        } else {
+        } else if (op === 8) {
           clock.now += rnd(200);
           await gate.releaseExpired(async (r) => used.has(r.reservationId));
+        } else {
+          // A day passes; compaction must not change any total. Sometimes a signer fails first.
+          const ids = Object.keys(store.ledger.state.reservations);
+          if (ids.length && rnd(2)) {
+            const id = ids[rnd(ids.length)];
+            if (!used.has(id)) await gate.finishSigning(id, false);
+          }
+          clock.now += 86_400 * (1 + rnd(2));
+          const before = await store.totals('g-1', clock.now);
+          await gate.compact();
+          expect(await store.totals('g-1', clock.now)).toEqual(before);
         }
         const t = await store.totals('g-1', clock.now);
         // Limits only ever went up in this run, so the high-water limit bounds all spending.
         expect(budget.parseUsd(t.spentUsd) + budget.parseUsd(t.reservedUsd)).toBeLessThanOrEqual(limit);
       }
       // Nothing the chain "used" was ever released.
-      for (const id of used) expect(store.ledger.state.reservations[id]?.status).not.toBe('released');
+      for (const id of used) expect(store.ledger.state.reservations[id]?.status ?? 'compacted-after-commit').not.toBe('released');
     }
   });
 });

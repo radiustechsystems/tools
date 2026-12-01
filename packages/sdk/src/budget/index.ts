@@ -14,6 +14,7 @@ export {
   emptyLedgerState,
   releaseExpiredOn,
   type BudgetStore,
+  type CompactResult,
   type GrantRecord,
   type InstallResult,
   type IsAuthorizationUsed,

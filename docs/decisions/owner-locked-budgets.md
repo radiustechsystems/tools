@@ -62,6 +62,14 @@ A second pass looked for bugs by writing failing tests first, then hostile-input
 
 Worker-side fixes from the same pass are in the Worker's decisions file.
 
+### Second pass
+
+35. **A failed signer burned budget.** A reservation was made before signing and stayed if the provider then failed, permanently when no RPC was configured. `finishSigning(id, false)` now cancels it. A signature is confirmed with `finishSigning(id, true)` before it leaves the proxy, so when two requests share a reservation and one cancels, the other can't hand out a signature with nothing reserved behind it. A confirmed reservation can never be cancelled.
+36. **The ledger never shrank.** `compact` folds settled reservations from before the current UTC day into the grant's `archivedSpentUsd` and drops them, along with stale idempotency results. Totals are unchanged by construction, and the randomized test checks that. The archive carries over when the owner updates a grant.
+37. **The agent could read the owner's signature** (in the grant view), and installing a grant needs nothing else. An agent with access to two deployments sharing a domain name, owner and alias could copy a larger grant across. Views no longer include the signature, and the docs require a distinct domain name per deployment. The grant schema has no audience field (the spec fixes its fields), so the domain name is the binding.
+38. **Grant times in milliseconds were accepted** and would never expire. Times above 1e11 are rejected.
+39. **The CLI could not clear a per-day limit or an expiry on update.** `--per-day none` and `--expires never` now do.
+
 ## Open items
 
 See `docs/follow-ups/owner-locked-budgets.md`.

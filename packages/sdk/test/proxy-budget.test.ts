@@ -130,6 +130,50 @@ describe('proxy signer with an owner-locked budget', () => {
   });
 });
 
+describe('a grant cannot be carried to another deployment by the agent', () => {
+  it('nothing the agent credential can read includes the owner signature', async () => {
+    const { proxy, signer } = await setup();
+    const viaBudget = JSON.stringify(await signer.budget());
+    const viaGrant = await (await proxy.fetch(`${proxy.url}/grants/g-1`, { headers: { authorization: `Bearer ${AGENT_TOKEN}` } })).text();
+    const stored = (await proxy.store.getGrant('g-1')).signature;
+    expect(viaBudget).not.toContain(stored);
+    expect(viaGrant).not.toContain(stored);
+    // With the signature, the same grant installs on a second proxy that shares the domain name,
+    // owner and alias: that is why the agent must never see it, and why domain names are per deployment.
+    const other = createReferenceProxy(budget, { agents: { [ALIAS]: { account: wallet, owner: owner.address } }, agentToken: 'other', domain: DOMAIN });
+    const replay = await other.fetch(`${other.url}/grants`, { method: 'PUT', body: JSON.stringify({ grant: JSON.parse(viaBudget).grant, signature: stored }) });
+    expect(replay.status).toBe(200);
+    const elsewhere = createReferenceProxy(budget, { agents: { [ALIAS]: { account: wallet, owner: owner.address } }, agentToken: 'other', domain: { name: 'Another Deployment' } });
+    const refused = await elsewhere.fetch(`${elsewhere.url}/grants`, { method: 'PUT', body: JSON.stringify({ grant: JSON.parse(viaBudget).grant, signature: stored }) });
+    expect(refused.status).toBe(403);
+  });
+});
+
+describe('a provider outage does not burn budget', () => {
+  it('a failed signature returns the reservation; the retry pays', async () => {
+    let fail = true;
+    const proxy = createReferenceProxy(budget, {
+      agents: { [ALIAS]: { account: wallet, owner: owner.address } },
+      agentToken: AGENT_TOKEN,
+      domain: DOMAIN,
+      signTypedData: async (td: never) => {
+        if (fail) throw new Error('provider 502');
+        return wallet.signTypedData(td);
+      },
+    });
+    const g: budget.SpendingGrant = { grantId: 'g-1', version: 1, owner: owner.address, agent: ALIAS, currency: 'USD', totalLimit: '0.05', perPaymentLimit: '0.05', allow: { payTo: [SELLER], hosts: [], networks: [CAIP2], assets: [{ network: CAIP2, token: TOKEN, decimals: DECIMALS }] }, nonce: '1' };
+    await proxy.fetch(`${proxy.url}/grants`, { method: 'PUT', body: JSON.stringify({ grant: g, signature: await owner.signTypedData(budget.grantTypedData(g, DOMAIN)) }) });
+    const signer = await proxySigner({ url: proxy.url, alias: ALIAS, token: AGENT_TOKEN, fetch: proxy.fetch });
+    const payFetch = createRadiusFetch({ network: NETWORK, signer, maxPerRequest: '$1', fetch: seller('0.04').fetch, onPaymentRequired: signer.observeOffer });
+    // Three outages in a row: with a 0.05 cap and 0.04 per call, even one stuck reservation would block the retry.
+    for (let i = 0; i < 3; i++) await expect(payFetch(RESOURCE_URL)).rejects.toMatchObject({ code: 'signer_unavailable' });
+    expect((await signer.budget())?.remainingUsd).toBe('0.05');
+    fail = false;
+    expect((await payFetch(RESOURCE_URL)).status).toBe(200);
+    expect(signer.lastBudget()?.remainingUsd).toBe('0.01');
+  });
+});
+
 describe('proxySignerEnv', () => {
   it('prefers RADIUS_WALLET_PROXY_AGENT_TOKEN and falls back to RADIUS_WALLET_PROXY_TOKEN', () => {
     const base = { RADIUS_WALLET_PROXY_URL: 'https://p.test', RADIUS_WALLET_ALIAS: ALIAS };

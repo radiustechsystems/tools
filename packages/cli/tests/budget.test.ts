@@ -150,6 +150,19 @@ describe('radius-cli budget', () => {
     expect(BigInt(v!.grant.nonce)).toBeGreaterThan(1n);
   });
 
+  it('an update can clear a per-day limit and an expiry on purpose', async () => {
+    ownerEnv();
+    await run(...grantArgs, '--per-day', '0.05', '--expires', '30d');
+    expect((await proxy.gate.readGrant('g-cli'))?.grant).toMatchObject({ perDayLimit: '0.05' });
+    await run('budget', 'grant', '--grant-id', 'g-cli', '--total', '0.20');
+    expect((await proxy.gate.readGrant('g-cli'))?.grant.perDayLimit).toBe('0.05'); // kept when not passed
+    await run('budget', 'grant', '--grant-id', 'g-cli', '--per-day', 'none', '--expires', 'never');
+    const g = (await proxy.gate.readGrant('g-cli'))?.grant;
+    expect(g?.perDayLimit).toBeUndefined();
+    expect(g?.expiresAt).toBeUndefined();
+    expect(g?.totalLimit).toBe('0.20');
+  });
+
   it('refuses to overwrite an installed grant it could not read (wrong domain name)', async () => {
     ownerEnv();
     await run(...grantArgs);

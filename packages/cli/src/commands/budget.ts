@@ -57,9 +57,9 @@ export function registerBudget(program: Command): void {
     .description('Sign a spending grant with the owner key and install it on the wallet proxy (owner machine only)')
     .option('--total <usd>', 'total limit in USD, e.g. 0.10 (required for a new grant)')
     .option('--per-payment <usd>', 'limit per payment in USD (required for a new grant)')
-    .option('--per-day <usd>', 'limit per UTC day in USD')
+    .option('--per-day <usd>', 'limit per UTC day in USD ("none" clears it on an update)')
     .option('--agent <alias>', 'wallet alias the grant applies to (default RADIUS_WALLET_ALIAS)')
-    .option('--expires <when>', 'expiry: unix seconds, an ISO date, or a duration such as 30d / 12h')
+    .option('--expires <when>', 'expiry: unix seconds, an ISO date, or a duration such as 30d / 12h ("never" clears it on an update)')
     .option('--not-before <when>', 'start: unix seconds or an ISO date')
     .option('--allow-pay-to <address>', 'allowed recipient (repeatable or comma-separated; default any)', collect)
     .option('--allow-host <host>', 'allowed resource host (repeatable; default any)', collect)
@@ -254,9 +254,20 @@ function updateGrant(existing: SpendingGrant, o: GrantOptions, owner: Address): 
     },
     nonce,
   };
-  if (o.perDay) grant.perDayLimit = o.perDay;
-  if (o.notBefore) grant.notBefore = parseWhen(o.notBefore, '--not-before');
-  if (o.expires) grant.expiresAt = parseWhen(o.expires, '--expires');
+  // On an update, "none" (or an empty value) clears an optional limit; leaving the flag out keeps it.
+  const cleared = (v: string) => v === '' || v === 'none' || v === 'never';
+  if (o.perDay !== undefined) {
+    if (cleared(o.perDay)) delete grant.perDayLimit;
+    else grant.perDayLimit = o.perDay;
+  }
+  if (o.notBefore !== undefined) {
+    if (cleared(o.notBefore)) delete grant.notBefore;
+    else grant.notBefore = parseWhen(o.notBefore, '--not-before');
+  }
+  if (o.expires !== undefined) {
+    if (cleared(o.expires)) delete grant.expiresAt;
+    else grant.expiresAt = parseWhen(o.expires, '--expires');
+  }
   return grant;
 }
 

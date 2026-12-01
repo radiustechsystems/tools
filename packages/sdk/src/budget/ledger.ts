@@ -14,6 +14,15 @@ export interface GrantRecord extends SignedGrant {
   /** Unix seconds when it was installed. */
   installedAt: number;
   revoked?: { revokedAt: number; at: number };
+  /** Dollars spent under this grant by committed reservations that compaction has since removed. */
+  archivedSpentUsd?: string;
+}
+
+/** What compaction removed, so a store can delete the same records. */
+export interface CompactResult {
+  removedReservations: string[];
+  removedResults: string[];
+  touchedGrants: string[];
 }
 
 export interface LedgerState {
@@ -24,7 +33,7 @@ export interface LedgerState {
   agentNonce: Record<string, string>;
   reservations: Record<string, Reservation>;
   /** reservationId → first result, for idempotent retries. */
-  results: Record<string, { grantId: string; authorizationId: string; result: ReserveResult }>;
+  results: Record<string, { grantId: string; authorizationId: string; result: ReserveResult; at?: number; signed?: boolean }>;
 }
 
 export interface ReserveLimits {
@@ -76,6 +85,15 @@ export interface BudgetStore {
   commit(reservationId: string, agent?: string): Promise<Reservation | undefined>;
   /** Release reservations past `releaseAfter` whose authorization was never used; commit the used ones. */
   releaseExpired(now: number, isAuthorizationUsed: IsAuthorizationUsed): Promise<ReleaseResult>;
+  /**
+   * Report how signing ended for a reservation. `signed: true` confirms it and returns false when
+   * the reservation was cancelled meanwhile: the caller must then discard the signature.
+   * `signed: false` (the signer failed, nothing was returned) gives the budget back, unless a
+   * signature for it was already confirmed.
+   */
+  finishSigning(reservationId: string, signed: boolean): Promise<boolean>;
+  /** Fold settled reservations from before today into their grant and drop them. Returns how many. */
+  compact(now: number): Promise<number>;
 }
 
 const DAY = 86_400;
@@ -101,6 +119,8 @@ export class BudgetLedger {
     if (existing && existing.grant.agent !== grant.agent) return { ok: false, reason: 'grant_nonce_stale' };
     const replaced = this.state.active[grant.agent];
     const record: GrantRecord = { grant, signature: signed.signature, installedAt: now };
+    // A new version of the same grant id keeps its ledger, including what compaction archived.
+    if (existing?.archivedSpentUsd) record.archivedSpentUsd = existing.archivedSpentUsd;
     this.state.grants[grant.grantId] = record;
     this.state.active[grant.agent] = grant.grantId;
     this.state.agentNonce[grant.agent] = grant.nonce;
@@ -161,7 +181,7 @@ export class BudgetLedger {
         result = { ok: true, reservation: stored, remainingUsd: formatUsd(total - used - amount) };
       }
     }
-    this.state.results[reservation.reservationId] = { grantId, authorizationId: reservation.authorizationId, result };
+    this.state.results[reservation.reservationId] = { grantId, authorizationId: reservation.authorizationId, result, at: reservation.createdAt };
     return result;
   }
 
@@ -179,6 +199,56 @@ export class BudgetLedger {
     return r;
   }
 
+  finishSigning(reservationId: string, signed: boolean): boolean {
+    const memo = this.state.results[reservationId];
+    const r = this.state.reservations[reservationId];
+    if (signed) {
+      // Confirm: only a live reservation backs a signature that leaves the proxy.
+      if (!memo || !memo.result.ok || !r || r.status === 'released') return false;
+      memo.signed = true;
+      return true;
+    }
+    // The signer failed and returned nothing. If no signature was ever confirmed for this
+    // reservation, it holds no budget; forget it so a retry reserves afresh.
+    if (!memo || memo.signed) return true;
+    if (r && r.status !== 'reserved') return true;
+    delete this.state.reservations[reservationId];
+    delete this.state.results[reservationId];
+    return true;
+  }
+
+  /**
+   * Drop reservations that are settled (committed or released) and were created before today
+   * (UTC), adding committed amounts to the grant's archived spend so every total stays the same.
+   * Today's records stay: the per-day total is computed from them. Idempotency results older than
+   * a day with no reservation behind them (refusals) go too.
+   */
+  compact(now: number): CompactResult {
+    const today = Math.floor(now / DAY);
+    const out: CompactResult = { removedReservations: [], removedResults: [], touchedGrants: [] };
+    for (const r of Object.values(this.state.reservations)) {
+      if (r.status === 'reserved' || Math.floor(r.createdAt / DAY) >= today) continue;
+      const grant = this.state.grants[r.grantId];
+      if (r.status === 'committed') {
+        if (!grant) continue; // never lose spend that has no grant to carry it
+        grant.archivedSpentUsd = formatUsd(parseUsd(grant.archivedSpentUsd ?? '0') + parseUsd(r.amountUsd));
+        if (!out.touchedGrants.includes(r.grantId)) out.touchedGrants.push(r.grantId);
+      }
+      delete this.state.reservations[r.reservationId];
+      out.removedReservations.push(r.reservationId);
+      if (this.state.results[r.reservationId]) {
+        delete this.state.results[r.reservationId];
+        out.removedResults.push(r.reservationId);
+      }
+    }
+    for (const [id, memo] of Object.entries(this.state.results)) {
+      if (this.state.reservations[id] || (memo.at ?? 0) > now - DAY) continue;
+      delete this.state.results[id];
+      out.removedResults.push(id);
+    }
+    return out;
+  }
+
   /** Reservations whose authorization window has closed and that are still only reserved. */
   expiredReservations(now: number): Reservation[] {
     return Object.values(this.state.reservations).filter((r) => r.status === 'reserved' && r.releaseAfter < now);
@@ -191,7 +261,8 @@ export class BudgetLedger {
 
   private sums(grantId: string, now: number): { spent: bigint; reserved: bigint; today: bigint } {
     const day = Math.floor(now / DAY);
-    let spent = 0n;
+    const archived = this.state.grants[grantId]?.archivedSpentUsd;
+    let spent = archived ? parseUsd(archived) : 0n;
     let reserved = 0n;
     let today = 0n;
     for (const r of Object.values(this.state.reservations)) {
@@ -267,6 +338,12 @@ export class MemoryBudgetStore implements BudgetStore {
   }
   async releaseExpired(now: number, isAuthorizationUsed: IsAuthorizationUsed) {
     return releaseExpiredOn(this.ledger, now, isAuthorizationUsed);
+  }
+  async finishSigning(reservationId: string, signed: boolean) {
+    return this.ledger.finishSigning(reservationId, signed);
+  }
+  async compact(now: number) {
+    return this.ledger.compact(now).removedReservations.length;
   }
 }
 
