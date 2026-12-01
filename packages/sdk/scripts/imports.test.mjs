@@ -103,3 +103,15 @@ test('proxy signer entry point resolves and validates its options', () => {
     await assert.rejects(proxySigner({ url: 'nope', alias: 'agent0-main' }), (e) => e instanceof RadiusPaymentError && e.code === 'config');
   `);
 });
+
+test('budget entry point resolves and converts exactly', () => {
+  run(`
+    import assert from 'node:assert/strict';
+    import { toUsd, createBudgetGate, MemoryBudgetStore, handleGrantRoutes } from 'radius-sdk/budget';
+    assert.equal(toUsd(40000n, 6), '0.04');
+    assert.equal(toUsd(40000000000000000n, 18), '0.04');
+    assert.equal(typeof createBudgetGate, 'function');
+    assert.equal(typeof handleGrantRoutes, 'function');
+    assert.ok(new MemoryBudgetStore());
+  `);
+});
