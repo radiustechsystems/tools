@@ -13,7 +13,7 @@
     "docs:networks": "tsx scripts/generate-networks.ts",
     "predev": "tsx scripts/generate-release-notes.ts",
     "dev": "vocs dev",
-    "prebuild": "tsx scripts/generate-skills-md.ts && tsx scripts/generate-release-notes.ts && tsx scripts/generate-sitemap.ts",
+    "prebuild": "tsx scripts/generate-skills-md.ts && tsx scripts/generate-release-notes.ts && tsx scripts/generate-sitemap.ts && tsx scripts/generate-api-catalog.ts",
     "build": "vocs build",
     "preview": "vocs preview",
     "format:check": "prettier --check .",

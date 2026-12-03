@@ -19,12 +19,16 @@
  *   3. Rewrites the relative page links in `llms.txt` / `llms-full.txt` to
  *      absolute `.md` URLs so agents can fetch Markdown directly.
  *   4. Drops the 404 page from the agent-facing output.
+ *   5. Adds a "Start here" block to `llms.txt` above Vocs's page list, so an agent
+ *      that reads only the top of the file learns the three paths (sell with the
+ *      Merchant Console, sell from code, pay) and where payments settle.
  *
  * Runs automatically via the `postbuild` script.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { MERCHANT_CONSOLE_URL, PLATFORM_MCP_URL } from '../docs/constants.js';
 
 const PROJECT_ROOT = join(import.meta.dirname ?? dirname(new URL(import.meta.url).pathname), '..');
 const OUT_DIR = process.env.VOCS_OUT_DIR ?? join(PROJECT_ROOT, 'dist', 'public');
@@ -111,6 +115,35 @@ function absolutizeLinks(content: string): string {
   });
 }
 
+/**
+ * The opening of `llms.txt`, above Vocs's page list. Agents often read only the first part of an index
+ * (tools truncate long files, and agents stop at the first entry that seems to answer), so the most-asked
+ * paths come first, in the words a seller would search for. Keep it short: well under 2 KB.
+ */
+function startHere(): string {
+  const md = (path: string) => `${DOCS_BASE_URL}${path}.md`;
+  return [
+    '## Start here',
+    '',
+    `- Sell your API, data or MCP server to agents without changing its code: [Merchant Console](${md('/merchant-console')}). Price endpoints in a policy, put a gate in front of your API on your own domain, and publish your prices in pricing.md. An agent can do it for you through the Radius platform MCP server at ${PLATFORM_MCP_URL} ([Manage with an agent](${md('/merchant-console/agents')})). Sign in at ${MERCHANT_CONSOLE_URL}`,
+    `- Charge from your own code with radius-sdk: [Accept payments](${md('/build/accept-payments')})`,
+    `- Pay for x402 APIs from an app or agent: [Make payments](${md('/build/make-payments')})`,
+    `- Where payments settle: [Radius Network](${md('/why-radius')}), a stablecoin-native EVM network with sub-second finality and fees paid in stablecoins. The Merchant Console and radius-sdk also accept Base and Tempo.`,
+    `- Coding agents: Radius skills are listed at ${DOCS_BASE_URL}/.well-known/agent-skills/index.json, and every page has a Markdown version at its URL plus \`.md\`.`,
+    '',
+    '## All pages',
+    '',
+    '',
+  ].join('\n');
+}
+
+/** Inserts the "Start here" block before the first entry of Vocs's page list. */
+function addStartHere(content: string): string {
+  const index = content.search(/^- \[/m);
+  if (index === -1) throw new Error('llms.txt has no page list to put "Start here" above.');
+  return content.slice(0, index) + startHere() + content.slice(index);
+}
+
 function rewriteLlmsFiles(): void {
   for (const name of ['llms.txt', 'llms-full.txt']) {
     const file = join(OUT_DIR, name);
@@ -118,7 +151,8 @@ function rewriteLlmsFiles(): void {
       console.warn(`⚠  ${name} not found in build output — skipping.`);
       continue;
     }
-    writeFileSync(file, absolutizeLinks(readFileSync(file, 'utf-8')), 'utf-8');
+    const content = absolutizeLinks(readFileSync(file, 'utf-8'));
+    writeFileSync(file, name === 'llms.txt' ? addStartHere(content) : content, 'utf-8');
     console.log(`  ✓  ${name} links rewritten to ${DOCS_BASE_URL}/*.md`);
   }
 }

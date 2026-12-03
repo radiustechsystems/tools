@@ -12,7 +12,7 @@ const PROJECT_ROOT = findProjectRoot();
 const DOCS_PAGES_DIR = join(PROJECT_ROOT, 'docs', 'pages');
 const SITE_NAME = 'Radius Documentation';
 const SITE_DESCRIPTION =
-  'Developer documentation for the Radius Network - Stablecoin-native EVM with sub-second finality.';
+  'Charge AI agents per request for your API, data or content with the Radius Merchant Console or radius-sdk. Payments are in stablecoins, settled on Radius Network, Base or Tempo.';
 
 type SidebarItem = {
   collapsed?: boolean;

@@ -98,9 +98,9 @@ const client = createWalletClient({
   transport: http(),
 });
 
-// Send {STABLECOIN} (ERC-20 transfer)
+// Send SBC (ERC-20 transfer)
 const hash = await client.writeContract({
-  address: FEE_CONTRACT, // {STABLECOIN} contract
+  address: FEE_CONTRACT, // SBC contract
   abi: [
     {
       name: 'transfer',
@@ -114,7 +114,7 @@ const hash = await client.writeContract({
     },
   ],
   functionName: 'transfer',
-  args: ['0xRecipientAddress', parseUnits('1', STABLECOIN_DECIMALS)], // 1 {STABLECOIN} ({STABLECOIN_DECIMALS} decimals)
+  args: ['0xRecipientAddress', parseUnits('1', STABLECOIN_DECIMALS)], // 1 SBC (6 decimals)
 });
 
 console.log('Transaction hash:', hash);
