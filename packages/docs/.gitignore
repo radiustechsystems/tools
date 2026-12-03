@@ -8,6 +8,7 @@ tmp/
 # scripts/generate-release-notes.ts)
 public/skills/
 public/.well-known/agent-skills/
+public/.well-known/api-catalog
 docs/pages/release-notes.mdx
 public/sitemap.txt
 public/*.xml

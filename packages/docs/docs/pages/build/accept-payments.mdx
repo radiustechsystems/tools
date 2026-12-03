@@ -9,6 +9,11 @@ import { STABLECOIN } from '../../constants';
 
 This guide adds per-request pricing with [`radius-sdk`](/reference/radius-sdk). Use its web-standard handler for Workers or framework route handlers, its Hono middleware, or an upstream x402 adapter for Express and other frameworks. Buyers pay in {STABLECOIN} over [x402](/build/x402), and the Radius facilitator settles each payment on Radius before your handler runs. Your server needs a recipient address, not a private key.
 
+## Choose where prices live
+
+- **In code, with `radius-sdk`.** This guide. Routes, prices and the recipient live in your app, and a price change ships with a deploy.
+- **In a policy, with the [Merchant Console](/merchant-console).** A gate in front of your API enforces a policy you edit in the console, or through an agent connected to the Radius platform MCP server. Prices, free allowances, rate limits and rules for verified agents change without a deploy, and your paid endpoints are listed in `pricing.md` for agents to find. Start with [set up a gate](/merchant-console/gate).
+
 ## Before you start
 
 - An HTTP app using web-standard `Request`/`Response`, Hono, or an upstream x402 framework adapter. The SDK handlers perform no I/O at module scope, so they run on Cloudflare Workers.
