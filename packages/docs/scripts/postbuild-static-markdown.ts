@@ -128,7 +128,7 @@ function startHere(): string {
     `- Sell your API, data or MCP server to agents without changing its code: [Merchant Console](${md('/merchant-console')}). Price endpoints in a policy, put a gate in front of your API on your own domain, and publish your prices in pricing.md. An agent can do it for you through the Radius platform MCP server at ${PLATFORM_MCP_URL} ([Manage with an agent](${md('/merchant-console/agents')})). Sign in at ${MERCHANT_CONSOLE_URL}`,
     `- Charge from your own code with radius-sdk: [Accept payments](${md('/build/accept-payments')})`,
     `- Pay for x402 APIs from an app or agent: [Make payments](${md('/build/make-payments')})`,
-    `- Where payments settle: [Radius Network](${md('/why-radius')}), a stablecoin-native EVM network with sub-second finality and fees paid in stablecoins. The Merchant Console and radius-sdk also accept Base and Tempo.`,
+    `- Where payments settle: [Radius Network](${md('/why-radius')}), a stablecoin-native EVM network benchmarked in October 2026 at 11M TPS with finality under 55 ms ([benchmark](https://www.radiustech.xyz/blog/11m-transactions-per-second-breaking-the-money-movement-bottleneck)). The Merchant Console and radius-sdk also accept Base and Tempo.`,
     `- Coding agents: Radius skills are listed at ${DOCS_BASE_URL}/.well-known/agent-skills/index.json, and every page has a Markdown version at its URL plus \`.md\`.`,
     '',
     '## All pages',
