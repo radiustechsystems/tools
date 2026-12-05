@@ -20,6 +20,10 @@ The [agent payment evaluation framework](docs/agent-payments-evaluation-framewor
 
 Run its local, unfunded evaluation with `pnpm eval:payments`, its agent decision scenarios with `pnpm eval:payments:agent`, and the seller side, including a one-shot coding-agent integration, with `pnpm eval:payments:sell`. See the [runner guide](evaluations/agent-payments/README.md) for case selection, an external agent adapter, reports, and the opt-in testnet proof.
 
+## Owner-locked budgets
+
+The agent can spend; only the owner can change limits. An owner-signed spending grant is enforced by the wallet proxy that holds the agent's key (`radius-sdk/budget`, `radius-cli budget`). Read [docs/owner-locked-budgets.md](docs/owner-locked-budgets.md), copy [.env.example](.env.example), and run `pnpm demo:budget` to see it refuse a prompt-injected limit raise and an overspend. Design choices: [docs/decisions/owner-locked-budgets.md](docs/decisions/owner-locked-budgets.md).
+
 ## Agent skills
 
 The [Radius Claude Code plugin](plugins/radius) contains the `radius-dev`, `x402`

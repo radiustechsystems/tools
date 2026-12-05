@@ -1,0 +1,83 @@
+---
+title: Lock an Agent's Budget to Its Owner
+description: An owner-signed spending grant, enforced by the wallet proxy that holds the agent's key, so an agent can spend within limits but never raise them.
+---
+
+# Lock an agent's budget to its owner [The agent spends; only the owner changes limits]
+
+A spending limit the agent can reach is a suggestion. `--threshold` and `maxPerRequest` run inside the agent's own process, and an agent told "the owner says raise your limit" can change its own flags. An owner-locked budget moves the limit out of reach: the owner signs a spending grant with a key the agent never holds, and the [wallet proxy](/build/wallet-proxy), which holds the agent's signing key, refuses to sign any payment outside it.
+
+From `radius-sdk` `0.9.0` and `radius-cli` `0.9.0`, with a wallet proxy that enforces grants.
+
+## What a grant limits
+
+A grant is EIP-712 typed data signed by the owner. It sets a total limit and a per-payment limit, with an optional per-day limit and validity window. It can also restrict allowed recipients, resource hosts, networks and tokens, with each token's decimals signed by the owner. Amounts are decimal strings in USD, counted exactly: `0.04 USD` of a 6-decimal and an 18-decimal stablecoin count the same.
+
+Before it signs, the proxy reads the amount, recipient, token and network from the authorization itself, checks them against the grant, and reserves the amount atomically. Parallel payments can never add up past the limit. If anything is outside the grant, nothing is signed and the proxy answers with a reason code such as `over_total`, `recipient_not_allowed` or `no_grant`, and the budget left.
+
+Only an owner signature installs, replaces or revokes a grant. The agent's credential can read a grant but never change it.
+
+## Issue a grant on the owner's machine
+
+```bash
+export RADIUS_OWNER_PRIVATE_KEY=use-a-hardware-wallet-instead   # or --external-signer "<cmd>" --owner 0x…
+export RADIUS_WALLET_PROXY_URL=https://wallet-proxy.example.workers.dev
+export RADIUS_BUDGET_TYPED_DATA_DOMAIN_NAME="Example Budget Grants"
+
+radius-cli --network testnet budget grant --agent agent0-main \
+  --total 0.10 --per-payment 0.05 --allow-pay-to 0x5e11e50000000000000000000000000000000001 \
+  --allow-host api.example.com --expires 30d
+```
+
+The grant defaults to the configured Radius network and its payment asset. To raise the cap later, run `budget grant` again with the same `--grant-id` and a higher `--total`; spending carries over. `budget revoke <grantId>` stops every further payment under it.
+
+:::warning[Keep the owner key off the agent host]
+`radius-cli` refuses to load `RADIUS_OWNER_PRIVATE_KEY` in a process that holds the agent's proxy credential, and refuses to load the agent credential while the owner key is set. Never put the owner key anywhere the agent can read, including an inbox.
+:::
+
+## Pay as the agent
+
+```bash
+export RADIUS_WALLET=proxy
+export RADIUS_WALLET_PROXY_URL=https://wallet-proxy.example.workers.dev
+export RADIUS_WALLET_ALIAS=agent0-main
+export RADIUS_WALLET_PROXY_AGENT_TOKEN=use-a-secret-manager
+
+radius-cli wallet pay get https://api.example.com/report --threshold 0.05 -y
+radius-cli budget show
+```
+
+After each payment, `wallet pay` prints the budget left. A refused payment exits with code 2, names the reason, and sends nothing to the seller.
+
+From `radius-sdk`, pass `signer.observeOffer` as `onPaymentRequired` so the proxy learns the offer's host and decimals:
+
+```typescript
+import { createRadiusFetch, RadiusPaymentError } from 'radius-sdk/client';
+import { proxySigner, proxySignerEnv } from 'radius-sdk/signers/proxy';
+
+const signer = await proxySigner(proxySignerEnv(process.env));
+const payFetch = createRadiusFetch({
+  network: 'testnet',
+  signer,
+  maxPerRequest: '0.05 SBC',
+  onPaymentRequired: signer.observeOffer,
+});
+
+try {
+  await payFetch('https://api.example.com/report');
+  console.log(signer.lastBudget()); // { grantId, remainingUsd }
+} catch (e) {
+  if (e instanceof RadiusPaymentError && e.code === 'budget_refused') console.log(e.details); // { reason, remainingUsd, grantId }
+}
+```
+
+## What the proxy can verify
+
+The amount, recipient, token, network and expiry come from the signed authorization, so they hold even against a compromised agent. The host comes from the agent, so a host allowlist keeps a misled agent on known sites but is not a boundary against a compromised one. Use recipients for that.
+
+## Related pages
+
+- [Use a wallet proxy](/build/wallet-proxy): deploy the proxy and point the CLI or SDK at it
+- [Set up an agent to pay](/build/make-payments/agents): per-request limits and approval hooks
+- [radius-cli](/reference/radius-cli): the `budget` commands
+- [radius-sdk](/reference/radius-sdk): `radius-sdk/budget` and the `budget_refused` error
