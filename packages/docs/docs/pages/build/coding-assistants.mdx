@@ -211,7 +211,7 @@ claude "Read docs.radiustech.xyz/skills/dripping-faucet.md and fund a local test
 The skill triggers on prompts like "fund my wallet", "get testnet tokens", "drip SBC", or "use the faucet".
 
 :::note[Testnet only]
-The `dripping-faucet` skill targets the testnet faucet API. There is no agentic faucet workflow for mainnet. For mainnet, use the [Dashboard](https://network.radiustech.xyz) to claim SBC, or [bridge stablecoins](/build/bridge) from Ethereum or Base.
+The `dripping-faucet` skill targets the testnet faucet API. The mainnet faucet sends 0.01 SBC per address per day (`radius-cli --network mainnet wallet faucet`, or the [Faucet API](/reference/faucet-api)). To fund a mainnet wallet with more, [bridge SBC or USDC from Base](/build/bridge).
 :::
 
 In code, `createRadiusFetch(...).fund()` from `radius-sdk/client` requests the same testnet drip for its signer; see [wallet helpers](/reference/radius-sdk#wallet-helpers). For the full API reference and programmatic examples, see [Fund a wallet](/build/wallet).

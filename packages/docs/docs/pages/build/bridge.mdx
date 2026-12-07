@@ -1,11 +1,11 @@
 ---
 title: Bridge stablecoins to Radius
-description: Bridge USDC or SBC from Ethereum or Base to Radius with step-by-step guidance for dashboard use, wallet setup, and verification.
+description: Get SBC on Radius mainnet by bridging SBC or USDC from Base, with the dashboard steps, how deposits are credited, and how to verify them.
 ---
 
 import { MAINNET_DASHBOARD_URL, TESTNET_DASHBOARD_URL, STABLECOIN, NATIVE_TOKEN } from '../../constants';
 
-# Bridge stablecoins to Radius [Transfer USDC or SBC from Ethereum or Base to Radius Network]
+# Bridge stablecoins to Radius [Get SBC on Radius by bridging SBC or USDC from Base]
 
 :::tip
 **This guide uses Radius Network (mainnet) and real funds.**
@@ -15,16 +15,27 @@ If you want to test first, use the same flow on <a href={TESTNET_DASHBOARD_URL}>
 
 ## Overview
 
-Radius supports bridging **USDC** and **SBC** from Ethereum and Base.
+The bridge is how you get {STABLECOIN} on Radius Network beyond the [faucet](/reference/faucet-api), which sends 0.01 {STABLECOIN} per address per day.
 
-If you bridge USDC, it is converted to {STABLECOIN} on Radius.
+| Network        | Source networks       | Tokens                |
+| -------------- | --------------------- | --------------------- |
+| Radius Network | Base                  | {STABLECOIN} and USDC |
+| Radius Testnet | Base Sepolia, Sepolia | {STABLECOIN}          |
+
+If you bridge USDC, it arrives as {STABLECOIN} on Radius.
+
+### How a deposit is credited
+
+The dashboard sends your tokens from your wallet to the Radius deposit address on the source network, `0x71e6f5462b560018a69ab3e54f2ced94fb04159a`, with an ordinary ERC-20 transfer. Radius then mints the same amount of {STABLECOIN} on Radius to **the address that sent the deposit**. There is no separate destination address.
+
+So send from a wallet whose key you also use on Radius. Funds sent from an exchange withdrawal or from a smart contract wallet arrive at an address on Radius that you may not control.
 
 ## Before you begin
 
 Make sure you have:
 
 - A wallet with USDC or SBC on a supported source network
-- ETH (or Base ETH) for source-network gas fees
+- ETH on the source network for gas
 
 :::note
 You do not need to pre-fund {NATIVE_TOKEN} on Radius. The Turnstile can convert {STABLECOIN} inline for gas payments. See [Fees and the Turnstile](/reference/fees#turnstile).
@@ -47,7 +58,7 @@ Connect your embedded or external wallet in the dashboard.
 
 For mainnet:
 
-- **Source:** Ethereum or Base
+- **Source:** Base
 - **Destination:** Radius Network
 - **Token:** USDC or SBC
 
@@ -69,7 +80,6 @@ Approve the transaction in your wallet on the source network.
 
 Typical bridge times:
 
-- **Ethereum:** ~5–10 minutes
 - **Base:** ~1–2 minutes
 - **Sepolia:** ~5–10 minutes
 - **Base Sepolia:** ~1–2 minutes
@@ -88,7 +98,7 @@ If funds do not appear after the expected time:
 1. Confirm the source transaction is finalized.
 2. Verify you selected the correct destination network.
 3. Refresh the explorer and wallet balance view.
-4. Recheck the destination wallet address used in the bridge flow.
+4. Check the balance of the address that sent the deposit: that is where Radius credits it.
 
 ## Next steps
 

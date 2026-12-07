@@ -1,0 +1,189 @@
+---
+title: Faucet API
+description: HTTP reference for the Radius faucets on testnet and mainnet, with the radius-sdk and radius-cli equivalents, limits, and error codes.
+---
+
+import { STABLECOIN, NATIVE_TOKEN, FAUCET_TESTNET_API_URL, FAUCET_MAINNET_API_URL } from '../../constants';
+
+# Faucet API [Request SBC for a wallet over HTTP]
+
+Each Radius network runs a faucet. It sends a small amount of {STABLECOIN} to an address, plus a little {NATIVE_TOKEN} for gas, and limits how often each address can ask. The testnet faucet is for development. The mainnet faucet sends enough real {STABLECOIN} for a few test payments, once a day; to fund a wallet with more, [bridge from Base](/build/bridge).
+
+## Networks
+
+| Network        | Base URL                 | Drip                                       | Drips per address |
+| -------------- | ------------------------ | ------------------------------------------ | ----------------- |
+| Radius Testnet | {FAUCET_TESTNET_API_URL} | 0.5 {STABLECOIN} and 0.001 {NATIVE_TOKEN}  | 5 per minute      |
+| Radius Network | {FAUCET_MAINNET_API_URL} | 0.01 {STABLECOIN} and 0.001 {NATIVE_TOKEN} | 1 per day         |
+
+The amounts and limits are server settings. Read the current values for an address from [`GET /status/{address}`](#get-statusaddress) instead of hard-coding them.
+
+Each faucet serves its OpenAPI document at `<base URL>/openapi.json`, for example `https://testnet.radiustech.xyz/api/v1/faucet/openapi.json`.
+
+The faucet sends no CORS headers, so a browser app can't call it directly. Call it from your server, or use the SDK or CLI below.
+
+## Request a drip
+
+A drip takes three requests: fetch a challenge message for the address, sign it with the address's key, and post the signature. Or let `radius-cli wallet faucet` do all three.
+
+1. Optionally, check that the address isn't rate limited:
+
+   ```bash
+   FAUCET=https://testnet.radiustech.xyz/api/v1/faucet
+   ADDRESS=0xYourAddress
+   curl -s "$FAUCET/status/$ADDRESS?token=SBC"
+   ```
+
+2. Get the message to sign:
+
+   ```bash
+   curl -s "$FAUCET/challenge/$ADDRESS?token=SBC"
+   ```
+
+3. Sign `message` with `personal_sign` (EIP-191), for example with `radius-cli wallet sign "<message>"`, then request the drip:
+
+   ```bash
+   curl -s -X POST "$FAUCET/drip" \
+     -H 'content-type: application/json' \
+     -d "{\"address\":\"$ADDRESS\",\"token\":\"SBC\",\"signature\":\"$SIGNATURE\"}"
+   ```
+
+### With radius-sdk
+
+`fund()` on a Radius network's wallet runs the challenge, signature and drip for the signer's address:
+
+```ts
+import { createRadiusFetch, radiusTestnet } from 'radius-sdk';
+
+const radiusFetch = createRadiusFetch({
+  networks: [radiusTestnet],
+  signer: process.env.RADIUS_PRIVATE_KEY as `0x${string}`,
+});
+
+const { amount, txHash } = await radiusFetch.fund();
+```
+
+It needs a signer that can sign messages (a private key or a viem local account), and throws `RadiusPaymentError` with code `faucet` when the faucet refuses; the response body is on the error's `details`. See [radius-sdk](/reference/radius-sdk).
+
+### With radius-cli
+
+```bash
+RADIUS_HOME=.radius radius-cli --network testnet wallet faucet
+```
+
+`wallet faucet` funds the local account on the selected network and prints the amount, transaction hash and explorer link. With `--json`, the output is `{address, network, amount, txHash, explorerUrl}`. See [radius-cli](/reference/radius-cli#wallet-commands).
+
+## Endpoints
+
+Paths are relative to the network's base URL. `token` is `SBC`, the only supported value and the default. Every response is JSON.
+
+### `GET /status/{address}`
+
+Returns the address's rate-limit state and the current drip amounts. It sends nothing.
+
+**Example response (mainnet):**
+
+```json
+{
+  "address": "0x000000000000000000000000000000000000dead",
+  "token": "SBC",
+  "rate_limited": false,
+  "retry_after_ms": null,
+  "remaining_requests": 1,
+  "drip_amount": "0.01",
+  "native_drip_amount": "0.001"
+}
+```
+
+| Field                | Type             | Description                                                                 |
+| -------------------- | ---------------- | --------------------------------------------------------------------------- |
+| `address`            | `string`         | The address, lowercased                                                     |
+| `token`              | `string`         | `SBC`                                                                       |
+| `rate_limited`       | `boolean`        | `true` when the address has no drips left in the current window             |
+| `retry_after_ms`     | `number \| null` | Milliseconds until the address can drip again; `null` when not limited      |
+| `remaining_requests` | `number`         | Drips left in the current window                                            |
+| `drip_amount`        | `string`         | {STABLECOIN} per drip, in whole units                                       |
+| `native_drip_amount` | `string \| null` | {NATIVE_TOKEN} per drip, in whole units; `null` when the native drip is off |
+
+### `GET /challenge/{address}`
+
+Returns the message to sign for a drip to this address.
+
+**Example response:**
+
+```json
+{
+  "message": "Radius Faucet: drip SBC to 0x000000000000000000000000000000000000dEaD",
+  "address": "0x000000000000000000000000000000000000dead",
+  "token": "SBC",
+  "instructions": "Sign the \"message\" field with personal_sign (EIP-191) ..."
+}
+```
+
+Sign `message` exactly as returned, with `personal_sign` (EIP-191). `instructions` is a human-readable hint; don't parse it.
+
+### `POST /drip`
+
+Sends {STABLECOIN} to the address, and {NATIVE_TOKEN} in a second transaction where the native drip is on.
+
+**Request body:**
+
+| Field       | Type     | Required | Description                                              |
+| ----------- | -------- | -------- | -------------------------------------------------------- |
+| `address`   | `string` | Yes      | The address to fund (`0x` and 40 hex characters)         |
+| `token`     | `string` | No       | `SBC` (the default)                                      |
+| `signature` | `string` | No       | EIP-191 signature of the challenge message, by `address` |
+
+The OpenAPI document marks `signature` optional, but a faucet can be configured to require it and then answers `signature_required`. Always send it; radius-sdk and radius-cli do.
+
+**Response (`200`):**
+
+| Field          | Type      | Description                                                                                                    |
+| -------------- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| `success`      | `boolean` | `true`                                                                                                         |
+| `address`      | `string`  | The funded address                                                                                             |
+| `token`        | `string`  | `SBC`                                                                                                          |
+| `amount`       | `string`  | {STABLECOIN} sent, in whole units                                                                              |
+| `tx_hash`      | `string`  | Hash of the {STABLECOIN} transfer                                                                              |
+| `native`       | `object`  | The {NATIVE_TOKEN} drip: `token` (`RUSD`), `amount`, and its own `tx_hash`. Absent when the native drip is off |
+| `next_drip_at` | `number`  | When the address can drip again                                                                                |
+
+## Errors
+
+Errors return an `error` object:
+
+```json
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "Human-readable explanation",
+    "request_id": "req_...",
+    "retry_after_ms": 60000,
+    "details": {}
+  }
+}
+```
+
+`request_id` matches the `X-Request-Id` response header; include it when reporting a problem. When `retry_after_ms` is present, the `Retry-After` header carries the same wait in seconds.
+
+| Code                    | Status | Meaning and what to do                                                       |
+| ----------------------- | ------ | ---------------------------------------------------------------------------- |
+| `invalid_request`       | 400    | The address, token or signature is malformed                                 |
+| `signature_required`    | 400    | This faucet requires a signature: get a challenge, sign it, and retry        |
+| `invalid_signature`     | 400    | The signature doesn't match the address and challenge: fetch a new challenge |
+| `rate_limited`          | 429    | The address has no drips left: wait `retry_after_ms`                         |
+| `faucet_empty`          | 503    | The faucet is out of funds: don't retry right away                           |
+| `sbc_not_configured`    | 503    | The faucet is misconfigured: don't retry                                     |
+| `faucet_not_configured` | 503    | The faucet is misconfigured: don't retry                                     |
+| `transaction_reverted`  | 500    | The transfer reverted: report the request ID                                 |
+| `receipt_timeout`       | 500    | No receipt in time: check the balance before retrying                        |
+| `native_drip_failed`    | 500    | The {NATIVE_TOKEN} transfer failed                                           |
+| `not_found`             | 404    | Unknown path: check the base URL                                             |
+| `method_not_allowed`    | 405    | Wrong HTTP method                                                            |
+| `internal_error`        | 500    | Unexpected failure: retry once, then report the request ID                   |
+
+## Related pages
+
+- [Create and fund a wallet](/build/wallet): an agent workflow on testnet with the `dripping-faucet` skill
+- [Bridge stablecoins](/build/bridge): fund a mainnet wallet from Base
+- [Network and RPC](/reference/network): endpoints for each network
