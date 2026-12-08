@@ -31,12 +31,12 @@ The precompile splits the input at the fixed widths of the parameter set. Everyt
 
 The output is one 32-byte word:
 
-| Output | Meaning                                                           |
-| ------ | ----------------------------------------------------------------- |
-| `1`    | The signature is valid for the public key and message.            |
-| `0`    | The signature is invalid, or the input is too short or malformed. |
+| Output | Meaning                                                |
+| ------ | ------------------------------------------------------ |
+| `1`    | The signature is valid for the public key and message. |
+| `0`    | The signature is invalid.                              |
 
-Invalid and malformed input returns `0`. It does not revert. The call fails only when the supplied gas is below the cost.
+Invalid and malformed input returns `0`. _It does not revert_, so the caller must check the output. The call fails only when the supplied gas is below the cost.
 
 The precompile verifies pure ML-DSA with an empty context string. It does not support HashML-DSA or a non-empty context string.
 
@@ -51,7 +51,7 @@ The cost is a base amount for the parameter set plus 6 gas per 32-byte word of t
 | ML-DSA-87     | 13,500   |
 
 :::warning[Gas costs are provisional]
-EIP-8355 is a draft and marks these costs as provisional, so they may change. Do not hardcode a tight gas amount for the call. Forward the available gas, or leave generous headroom.
+EIP-8355 is a draft and marks these costs as provisional, so they may change.
 :::
 
 ## Call the precompile from Solidity
