@@ -18,7 +18,7 @@ Each Radius network runs a faucet. It sends a small amount of {STABLECOIN} to an
 
 The amounts and limits are server settings. Read the current values for an address from [`GET /status/{address}`](#get-statusaddress) instead of hard-coding them.
 
-Each faucet serves its OpenAPI document at `<base URL>/openapi.json`, for example `https://testnet.radiustech.xyz/api/v1/faucet/openapi.json`.
+Each faucet serves its OpenAPI document at `<base URL>/openapi.json`, for example <code>{FAUCET_TESTNET_API_URL}/openapi.json</code>.
 
 The faucet sends no CORS headers, so a browser app can't call it directly. Call it from your server, or use the SDK or CLI below.
 
@@ -53,11 +53,12 @@ A drip takes three requests: fetch a challenge message for the address, sign it 
 `fund()` on a Radius network's wallet runs the challenge, signature and drip for the signer's address:
 
 ```ts
-import { createRadiusFetch, radiusTestnet } from 'radius-sdk';
+import { createRadiusFetch } from 'radius-sdk/client';
 
 const radiusFetch = createRadiusFetch({
-  networks: [radiusTestnet],
+  network: 'testnet',
   signer: process.env.RADIUS_PRIVATE_KEY as `0x${string}`,
+  maxPerRequest: '0.01 SBC',
 });
 
 const { amount, txHash } = await radiusFetch.fund();

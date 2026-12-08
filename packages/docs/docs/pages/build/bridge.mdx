@@ -3,7 +3,7 @@ title: Bridge stablecoins to Radius
 description: Get SBC on Radius mainnet by bridging SBC or USDC from Base, with the dashboard steps, how deposits are credited, and how to verify them.
 ---
 
-import { MAINNET_DASHBOARD_URL, TESTNET_DASHBOARD_URL, STABLECOIN, NATIVE_TOKEN } from '../../constants';
+import { MAINNET_DASHBOARD_URL, TESTNET_DASHBOARD_URL, STABLECOIN, NATIVE_TOKEN, BRIDGE_DEPOSIT_ADDRESS } from '../../constants';
 
 # Bridge stablecoins to Radius [Get SBC on Radius by bridging SBC or USDC from Base]
 
@@ -26,7 +26,7 @@ If you bridge USDC, it arrives as {STABLECOIN} on Radius.
 
 ### How a deposit is credited
 
-The dashboard sends your tokens from your wallet to the Radius deposit address on the source network, `0x71e6f5462b560018a69ab3e54f2ced94fb04159a`, with an ordinary ERC-20 transfer. Radius then mints the same amount of {STABLECOIN} on Radius to **the address that sent the deposit**. There is no separate destination address.
+The dashboard sends your tokens from your wallet to the Radius deposit address on the source network, <code>{BRIDGE_DEPOSIT_ADDRESS}</code>, with an ordinary ERC-20 transfer. Radius then mints the same amount of {STABLECOIN} on Radius to **the address that sent the deposit**. There is no separate destination address.
 
 So send from a wallet whose key you also use on Radius. Funds sent from an exchange withdrawal or from a smart contract wallet arrive at an address on Radius that you may not control.
 

@@ -35,6 +35,9 @@ export const TRANSACTION_COST_API_PATH = '/api/v1/network/transaction-cost';
 export const FEE_CONTRACT = '0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb';
 export const SBC_CONTRACT = '0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb';
 
+// Bridge: the Radius deposit address on Base. A deposit sent here is minted as SBC on Radius to the sender (docs/pages/build/bridge.mdx)
+export const BRIDGE_DEPOSIT_ADDRESS = '0x71e6f5462b560018a69ab3e54f2ced94fb04159a';
+
 // x402 facilitators (Radius-operated)
 export const RADIUS_FACILITATOR_MAINNET_URL = 'https://facilitator.radiustech.xyz';
 export const RADIUS_FACILITATOR_TESTNET_URL = 'https://facilitator.testnet.radiustech.xyz';
