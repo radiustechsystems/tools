@@ -1,6 +1,6 @@
 ---
 title: Contract addresses
-description: Find core and utility contract addresses for Radius Testnet and Radius Network, including stablecoin and infrastructure contracts.
+description: Find core and utility contract addresses for Radius Testnet and Radius Network, including stablecoin, infrastructure, Safe, and ERC-4337 contracts.
 ---
 
 import { FEE_CONTRACT, STABLECOIN } from '../../constants';
@@ -50,6 +50,25 @@ The Safe singleton factory is Safe's presigned deterministic deployer. Safe cont
 
 Deployment artifacts for both networks live in the safe-singleton-factory repository, under [`artifacts/72344`](https://github.com/safe-fndn/safe-singleton-factory/blob/main/artifacts/72344/deployment.json) for Radius Testnet and [`artifacts/723487`](https://github.com/safe-fndn/safe-singleton-factory/blob/main/artifacts/723487/deployment.json) for Radius Network.
 
+### Safe v1.4.1
+
+The [Safe smart account](https://github.com/safe-fndn/safe-smart-account/tree/v1.4.1) v1.4.1 contracts are deployed at their canonical addresses, the same on Radius Testnet and Radius Network.
+
+| Contract                     | Address                                      | Why you use it                                                                       |
+| ---------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Safe                         | `0x41675C099F32341bf84BFc5382aF534df5C7461a` | Safe account implementation (singleton) that proxies delegate to.                    |
+| SafeL2                       | `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762` | Safe account implementation that also emits events for indexing.                     |
+| SafeProxyFactory             | `0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67` | Deploy Safe proxy accounts.                                                          |
+| CompatibilityFallbackHandler | `0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99` | Default fallback handler: ERC-1271 signature validation and token receive callbacks. |
+| MultiSend                    | `0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526` | Batch several transactions into one Safe transaction.                                |
+| MultiSendCallOnly            | `0x9641d764fc13c8B624c04430C7356C1C7C8102e2` | Batch transactions with delegate calls disallowed.                                   |
+| CreateCall                   | `0x9b35Af71d77eaf8d7e40252370304687390A1A52` | Deploy contracts from a Safe with CREATE or CREATE2.                                 |
+| SignMessageLib               | `0xd53cd0aB83D845Ac265BE939c57F53AD838012c9` | Mark a message as signed by a Safe on chain.                                         |
+| SimulateTxAccessor           | `0x3d4BA2E0884aa488718476ca2FB8Efc291A46199` | Simulate a Safe transaction, for example to estimate gas.                            |
+| SafeMigration                | `0x526643F69b81B008F46d95CD5ced5eC0edFFDaC6` | Migrate an existing Safe to the v1.4.1 implementation.                               |
+| SafeToL2Migration            | `0xfF83F6335d8930cBad1c0D439A841f01888D9f69` | Migrate a Safe from the Safe implementation to SafeL2.                               |
+| SafeToL2Setup                | `0xBD89A1CE4DDe368FFAB0eC35506eEcE0b1fFdc54` | Set up a new Safe so it uses SafeL2 on chains other than Ethereum mainnet.           |
+
 ## x402 contracts
 
 These contracts are used by x402 facilitators for Permit2-based payment settlement. Both are deployed to the same deterministic address on all EVM chains via CREATE2. The preferred {STABLECOIN} path, EIP-3009, uses neither: the facilitator calls `transferWithAuthorization` on the {STABLECOIN} token contract directly, with no proxy and no allowance.
@@ -58,6 +77,39 @@ These contracts are used by x402 facilitators for Permit2-based payment settleme
 | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [x402ExactPermit2Proxy](https://github.com/coinbase/x402/blob/main/specs/schemes/exact/scheme_exact_evm.md) | `0x402085c248EeA27D92E8b30b2C58ed07f9E20001` | Canonical spender for Permit2-based x402 settlement. Payers sign Permit2 transfers to this address. The proxy enforces that funds go only to the merchant (`payTo`) address. |
 | [Uniswap Permit2](https://github.com/Uniswap/permit2)                                                       | `0x000000000022D473030F116dDEE9F6B43aC78BA3` | Signature-based token approvals and transfers. Payers approve this contract once to enable Permit2 x402 flows.                                                               |
+
+## ERC-4337 contracts
+
+These contracts support [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337) smart accounts. Each is deployed to the same address on Radius Testnet and Radius Network.
+
+Radius does not run a bundler, so bring your own. The public RPC endpoints do not serve `debug_traceCall`, which some bundlers use to validate user operations.
+
+### EntryPoint
+
+The [EntryPoint](https://github.com/eth-infinitism/account-abstraction) contracts are at the same addresses they use on other EVM chains.
+
+| Contract        | Address                                      | Why you use it                                       |
+| --------------- | -------------------------------------------- | ---------------------------------------------------- |
+| EntryPoint v0.6 | `0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789` | Run user operations for accounts built against v0.6. |
+| EntryPoint v0.7 | `0x0000000071727De22E5E9d8BAf0edAc6f37da032` | Run user operations for accounts built against v0.7. |
+| EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` | Run user operations for accounts built against v0.8. |
+| EntryPoint v0.9 | `0x433709009B8330FDa32311DF1C2AFA402eD8D009` | Run user operations for accounts built against v0.9. |
+
+### ZeroDev Kernel v4.0
+
+[Kernel](https://github.com/zerodevapp/kernel) is ZeroDev's smart account. Kernel v4.0 targets EntryPoint v0.9.
+
+| Contract             | Address                                      | Why you use it                                                            |
+| -------------------- | -------------------------------------------- | ------------------------------------------------------------------------- |
+| KernelFactory        | `0xA299A4eFee7BBFb2Ea5668b30218C45fff78356c` | Deploy Kernel accounts at deterministic addresses.                        |
+| KernelUUPS           | `0xC842fE2aC44046AE3cEf033A16c67a9BC287cbD2` | UUPS-upgradeable Kernel account implementation.                           |
+| KernelImmutableECDSA | `0x6F0999265B6E1dFbe875F104548b875a99A65d37` | Kernel variant with an immutable ECDSA fallback signer.                   |
+| Kernel7702           | `0x36312BA78010247390C6677a59807Fe7878e9B59` | Kernel variant for EIP-7702, where the EOA itself is the fallback signer. |
+| Staker               | `0x58E2fD56990250b0eE784d15905C9856209226aE` | Manages EntryPoint staking and deployments through approved factories.    |
+
+## Precompiles
+
+Radius verifies ML-DSA (FIPS 204) post-quantum signatures through a precompile, with one address per parameter set. See [ML-DSA precompile](/reference/ml-dsa-precompile) for the addresses, input layout, and gas costs.
 
 ## Accessibility and verification notes
 
@@ -71,3 +123,4 @@ These contracts are used by x402 facilitators for Permit2-based payment settleme
 - [Network and RPC](/reference/network)
 - [JSON-RPC API](/reference/json-rpc/methods)
 - [Fees](/reference/fees)
+- [ML-DSA precompile](/reference/ml-dsa-precompile)
