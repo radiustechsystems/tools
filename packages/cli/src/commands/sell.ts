@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import type { Check, CheckStatus, SellCheckOptions, SellCheckReport } from '../lib/sellCheck.js';
 import type { RouteResult, RoutesReport } from '../lib/sellCheckRoutes.js';
 import type { PricingRoute } from '../lib/pricingMd.js';
-import { blockingFailures, githubAnnotations, stoppedBefore402 } from '../lib/sellCheckScore.js';
+import { blockingFailures, githubAnnotations } from '../lib/sellCheckScore.js';
 import type { OpenApiCache } from '../lib/sellCheckDiscovery.js';
 import type { GlobalOptions } from '../types.js';
 
@@ -212,13 +212,11 @@ async function runCheck(url: string | undefined, sub: CheckOptions, opts: Global
   } else openapi = typeof sub.openapi === 'string' ? sub.openapi : undefined;
 
   const github = onGitHubActions();
-  // With --min-score, a run passes when the score reaches it, no check failed in a way that stops
-  // buyers paying (or serves the route unpaid), and every run reached the 402; without it, when no
-  // check failed.
+  // With --min-score, a run passes when the score reaches it and no check failed in a way that stops
+  // buyers paying (or serves the route unpaid, a run that never reached the 402 included); without
+  // it, when no check failed.
   const gate = (score: number, reports: SellCheckReport[]): Gate | undefined =>
-    minScore === undefined
-      ? undefined
-      : { minScore, score, blocking: reports.reduce((n, r) => n + blockingFailures(r.checks), 0), unreached: reports.filter(stoppedBefore402).length };
+    minScore === undefined ? undefined : { minScore, score, blocking: reports.reduce((n, r) => n + blockingFailures(r.checks), 0) };
   const shared: Omit<SellCheckOptions, 'url' | 'method' | 'price' | 'pay'> = {
     openapi,
     openapiCache: new Map() as OpenApiCache,
@@ -276,23 +274,17 @@ interface Gate {
   score: number;
   /** Failed checks that stop buyers paying or serve the route unpaid (see sellCheckScore). */
   blocking: number;
-  /** Runs that stopped before the 402 (a free quota not used up), so the 402 was never checked. */
-  unreached: number;
 }
 
-/** A run that never reached the 402 fails like a blocking failure: nothing showed that buyers must pay. */
 function gatePasses(g: Gate): boolean {
-  return g.score >= g.minScore && g.blocking === 0 && g.unreached === 0;
+  return g.score >= g.minScore && g.blocking === 0;
 }
 
-/** `minimum 80: passed`, or why it failed: `minimum 80: FAILED, 1 blocking failure` or `…, 402 not reached`. */
+/** `minimum 80: passed`, or why it failed: `minimum 80: FAILED, 1 blocking failure`. */
 function gateText(g: Gate, failed = 'FAILED'): string {
   if (gatePasses(g)) return `minimum ${g.minScore}: passed`;
-  const why = [
-    g.blocking > 0 ? `${g.blocking} blocking failure${g.blocking === 1 ? '' : 's'}` : undefined,
-    g.unreached > 0 ? `402 not reached${g.unreached === 1 ? '' : ` on ${g.unreached} routes`} (free quota not used up)` : undefined,
-  ].filter(Boolean);
-  return `minimum ${g.minScore}: ${failed}${why.map((w) => `, ${w}`).join('')}`;
+  const why = g.blocking > 0 ? `, ${g.blocking} blocking failure${g.blocking === 1 ? '' : 's'}` : '';
+  return `minimum ${g.minScore}: ${failed}${why}`;
 }
 
 /** CI is set, or GITHUB_ACTIONS is: anything but empty, `0` or `false`. Then sell check refuses --pay. */

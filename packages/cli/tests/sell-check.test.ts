@@ -227,24 +227,32 @@ describe('radius-cli sell check', () => {
       expect(report.score).toBe(100);
     });
 
-    it('with --free-requests 0, reports the quota without spending it and does not fail', async () => {
+    it('with --free-requests 0, reports the quota without spending it, and fails: the 402 was not reached', async () => {
       const { url, counter } = await quotaSeller(10);
       const report = await checkSeller({ url, freeRequests: 0 });
-      expect(report.ok).toBe(true);
+      // A free quota and a missing paywall behind a rate limiter look the same from outside, so a
+      // run that never reaches the 402 fails rather than passing a route it never saw ask for payment.
+      expect(report.ok).toBe(false);
       expect(report.status).toBe(200);
       expect(report.offers).toEqual([]);
       expect(report.freeQuota).toMatchObject({ limit: 10, remaining: 9, served: 1, exhausted: false });
-      expect(report.checks).toEqual([expect.objectContaining({ id: 'free-quota', status: 'info', message: expect.stringMatching(/a free quota, not used up \(--free-requests 0\), so the 402 was not checked/) })]);
+      expect(report.checks).toEqual([
+        expect.objectContaining({ id: 'free-quota', status: 'info', message: expect.stringMatching(/a free quota, not used up \(--free-requests 0\)/) }),
+        expect.objectContaining({ id: 'status', status: 'fail', message: expect.stringMatching(/402 not reached: the free quota was not used up \(--free-requests 0; raise it to check the 402\)/) }),
+      ]);
       expect(counter.requests).toBe(1);
-      // The 402 was never read, so the score is capped.
-      expect(report.score).toBe(50);
+      // A route that never answered 402 scores 0.
+      expect(report.score).toBe(0);
     });
 
-    it('does not start on a quota larger than --free-requests, and warns', async () => {
+    it('does not start on a quota larger than --free-requests, and fails until it is raised', async () => {
       const { url, counter } = await quotaSeller(50);
       const report = await checkSeller({ url });
-      expect(report.ok).toBe(true);
-      expect(report.checks).toEqual([expect.objectContaining({ id: 'free-quota', status: 'warn', message: expect.stringMatching(/takes 50 more unpaid requests, more than --free-requests 25/) })]);
+      expect(report.ok).toBe(false);
+      expect(report.checks).toEqual([
+        expect.objectContaining({ id: 'free-quota', status: 'warn', message: expect.stringMatching(/takes 50 more unpaid requests, more than --free-requests 25/) }),
+        expect.objectContaining({ id: 'status', status: 'fail', message: expect.stringMatching(/402 not reached: .*raise --free-requests to at least 50, or wait for the reset/) }),
+      ]);
       expect(counter.requests).toBe(1);
       // Raised, it gets there (49 free answers left: the first run used one).
       const raised = await checkSeller({ url, freeRequests: 60, facilitators: ['http://127.0.0.1:9'], timeoutMs: 1000 });
@@ -253,11 +261,12 @@ describe('radius-cli sell check', () => {
       expect(statusOf(raised, 'status')).toBe('pass');
     });
 
-    it('stops at --free-requests when the headers never run out, and warns', async () => {
+    it('stops at --free-requests when the headers never run out, and fails: a limiter that never asks for payment', async () => {
       const { url, counter } = await quotaSeller(1000, () => ({ 'RateLimit-Remaining': '1' }));
       const report = await checkSeller({ url, freeRequests: 5 });
-      expect(report.ok).toBe(true);
+      expect(report.ok).toBe(false);
       expect(report.checks.find((c) => c.id === 'free-quota')).toMatchObject({ status: 'warn', message: expect.stringMatching(/still served after 6 unpaid requests \(--free-requests 5\)/) });
+      expect(report.checks.find((c) => c.id === 'status')).toMatchObject({ status: 'fail', message: expect.stringMatching(/402 not reached: still served after 6 unpaid requests/) });
       expect(counter.requests).toBe(6);
     });
   });
@@ -683,7 +692,7 @@ describe('radius-cli sell check', () => {
       expect(zero.code).toBe(1);
     });
 
-    it('--min-score fails a run that never reached the 402 (a free quota not used up), whatever the minimum', async () => {
+    it('a run that never reached the 402 (a free quota not used up) fails, with or without --min-score', async () => {
       // Every unpaid request is served 200 with RateLimit headers: a free quota too large to use up.
       const fac = await facilitator(radiusKinds);
       const base = await seller({ facilitator: { url: fac.url } }, () => Response.json({ free: true }, { headers: { 'RateLimit-Limit': '1000', 'RateLimit-Remaining': '999', 'RateLimit-Reset': '60' } }));
@@ -691,23 +700,26 @@ describe('radius-cli sell check', () => {
       const summary = join(mkdtempSync(join(tmpdir(), 'sell-check-')), 'summary.md');
       writeFileSync(summary, '');
       const fifty = await cli({ GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: summary }, 'sell', 'check', url, '--facilitator', fac.url, '--min-score', '50');
-      expect(fifty.stdout).toMatch(/ {2}warn {2} -5 {2}free-quota: .*so the 402 was not checked/);
-      expect(fifty.stdout).toMatch(/^score: 50\/100 \(minimum 50: FAILED, 402 not reached \(free quota not used up\)\)$/m);
+      expect(fifty.stdout).toMatch(/ {2}warn {2} -5 {2}free-quota: .*more than --free-requests 25/);
+      expect(fifty.stdout).toMatch(/ {2}FAIL {2}-40 {2}status: 402 not reached: the free quota was not used up/);
+      expect(fifty.stdout).toMatch(/^score: 0\/100 \(minimum 50: FAILED, 1 blocking failure\)$/m);
       expect(fifty.code).toBe(1);
-      expect(readFileSync(summary, 'utf8')).toMatch(/### radius-cli sell check: 50\/100 \(minimum 50: failed, 402 not reached \(free quota not used up\)\)/);
+      expect(readFileSync(summary, 'utf8')).toMatch(/### radius-cli sell check: 0\/100 \(minimum 50: failed, 1 blocking failure\)/);
       const zero = await cli({}, 'sell', 'check', url, '--facilitator', fac.url, '--min-score', '0');
       expect(zero.code).toBe(1);
-      // With --free-requests 0 the quota is only information, and the run still fails the gate.
+      // With --free-requests 0 the quota is only information, and the run still fails.
       const info = await cli({}, 'sell', 'check', url, '--free-requests', '0', '--min-score', '0');
-      expect(info.stdout).toMatch(/^score: 50\/100 \(minimum 0: FAILED, 402 not reached \(free quota not used up\)\)$/m);
+      expect(info.stdout).toMatch(/^score: 0\/100 \(minimum 0: FAILED, 1 blocking failure\)$/m);
       expect(info.code).toBe(1);
-      // Without --min-score the exit code is unchanged: no check failed.
-      expect((await cli({}, 'sell', 'check', url, '--facilitator', fac.url)).code).toBe(0);
+      // Without --min-score too: the status check failed, like a route served without payment.
+      const plain = await cli({}, 'sell', 'check', url, '--facilitator', fac.url);
+      expect(plain.stdout).toMatch(/status: 402 not reached/);
+      expect(plain.code).toBe(1);
       // Every route of a pricing.md: the route that stopped at the free quota fails the gate too.
       const pricing = join(mkdtempSync(join(tmpdir(), 'sell-check-')), 'pricing.md');
       writeFileSync(pricing, `## Reports\n- Base URL: ${base}\n### Report\n- Request: \`GET /api/report\`\n- Price: $0.001 / request\n`);
       const routes = await cli({}, 'sell', 'check', '--pricing', pricing, '--facilitator', fac.url, '--min-score', '0');
-      expect(routes.stdout).toMatch(/^score: 50\/100 \(minimum 0: FAILED, 402 not reached \(free quota not used up\)\) \(the lowest route score\)$/m);
+      expect(routes.stdout).toMatch(/^score: 0\/100 \(minimum 0: FAILED, 1 blocking failure\) \(the lowest route score\)$/m);
       expect(routes.code).toBe(1);
     });
 

@@ -329,9 +329,9 @@ Every run ends with a score from 0 to 100. A seller starts at 100 and loses poin
 | Warning                                                                                                                            | -5     |
 | Pass, info or skip                                                                                                                 | 0      |
 
-A route that does not answer `402` scores 0. A run that never reached the `402`, such as a free quota that was not used up, scores at most 50. With `--pricing`, the score is the lowest route score. The text output shows the points each check cost next to it, and the score on the last line.
+A route that does not answer `402` scores 0, a run that never reached the `402` (a free quota that was not used up) included. With `--pricing`, the score is the lowest route score. The text output shows the points each check cost next to it, and the score on the last line.
 
-`--min-score <n>` lets a run pass with failures that do not stop buyers from paying. It exits `1` when the score is below `n`, or when any blocking failure occurred, whatever the score: buyers cannot pay, or the route is served without payment. A run that never reached the `402` also fails, whatever `n` is: a route that serves unpaid requests under a free quota that `sell check` did not use up was never shown to ask for payment. The score line then ends with `402 not reached`; raise `--free-requests` or wait for the quota to reset. Otherwise it exits `0`. Without `--min-score`, the exit code is unchanged: `1` when any check failed.
+`--min-score <n>` lets a run pass with failures that do not stop buyers from paying. It exits `1` when the score is below `n`, or when any blocking failure occurred, whatever the score: buyers cannot pay, the route is served without payment, or the run never reached the `402`. Otherwise it exits `0`. Without `--min-score`, the exit code is unchanged: `1` when any check failed.
 
 `sell check` always prints plain text without color, so its output is stable in a CI log. There is no CI flag; the command reads the environment instead:
 
@@ -356,7 +356,7 @@ The score, `--min-score`, the GitHub Actions output, the `--pay` refusal in CI, 
 
 ### Free quotas
 
-A route can be paid but serve the first requests in each window free. When the unpaid request is served (`2xx`) with a `RateLimit-Remaining` header (or `X-RateLimit-Remaining`), `sell check` reports the free quota (limit, remaining, reset) and, if `RateLimit-Remaining + 1` requests fit within `--free-requests` (default 25), sends that many more unpaid requests to use it up, then checks the `402`. If they do not fit, or with `--free-requests 0`, it reports the quota without checking the `402` and does not fail. Those requests count against your own quota. A `2xx` without RateLimit headers fails: the route is served without payment. Free quota handling needs `radius-cli` 0.8.0 or later.
+A route can be paid but serve the first requests in each window free. When the unpaid request is served (`2xx`) with a `RateLimit-Remaining` header (or `X-RateLimit-Remaining`), `sell check` reports the free quota (limit, remaining, reset) and, if `RateLimit-Remaining + 1` requests fit within `--free-requests` (default 25), sends that many more unpaid requests to use it up, then checks the `402`. If they do not fit, or with `--free-requests 0`, it reports the quota and fails the `status` check with `402 not reached`: from the outside, a free quota and a missing paywall behind a rate limiter look the same, so a route `sell check` never saw ask for payment cannot pass. Raise `--free-requests`, or wait for the quota to reset. Those requests count against your own quota. A `2xx` without RateLimit headers fails: the route is served without payment. Free quota handling needs `radius-cli` 0.8.0 or later.
 
 ### Every route of a project
 

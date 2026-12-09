@@ -7,7 +7,7 @@ const check = (id: string, status: Check['status'], extra: Partial<Check> = {}):
 describe('sell check score', () => {
   it('starts at 100 and costs 40 per blocking failure, 15 per other failure, 5 per warning', () => {
     const checks = [check('status', 'pass'), check('offer[0].asset', 'fail'), check('credentials.x402', 'fail'), check('cache', 'warn'), check('mpp', 'info'), check('head', 'skip')];
-    expect(scoreChecks(checks, true)).toBe(40);
+    expect(scoreChecks(checks)).toBe(40);
     expect(checks.map((c) => c.deduction)).toEqual([undefined, 40, 15, 5, undefined, undefined]);
   });
 
@@ -18,11 +18,11 @@ describe('sell check score', () => {
     expect(blockingFailures([check('status', 'pass'), check('buyer.x402', 'fail'), check('credentials.x402', 'fail'), check('credentials.mpp', 'fail', { blocking: true }), check('x402', 'warn')])).toBe(2);
   });
 
-  it('scores 0 when the route does not answer 402, at most 50 when the 402 was not reached, never below 0', () => {
-    expect(scoreChecks([check('status', 'fail')], false)).toBe(0);
-    expect(scoreChecks([check('free-quota', 'info')], false)).toBe(50);
-    expect(scoreChecks([check('free-quota', 'warn')], false)).toBe(50);
-    expect(scoreChecks(['x402', 'resource', 'buyer.x402'].map((id) => check(id, 'fail')), true)).toBe(0);
+  it('scores 0 when the route does not answer 402 (a free quota not used up included), never below 0', () => {
+    expect(scoreChecks([check('status', 'fail')])).toBe(0);
+    expect(scoreChecks([check('status', 'fail'), check('free-quota', 'info')])).toBe(0);
+    expect(scoreChecks([check('free-quota', 'warn')])).toBe(95);
+    expect(scoreChecks(['x402', 'resource', 'buyer.x402'].map((id) => check(id, 'fail')))).toBe(0);
   });
 });
 

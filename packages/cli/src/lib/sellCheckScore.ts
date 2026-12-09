@@ -10,16 +10,13 @@
  *   warning              -5
  *   pass, info, skip      0
  *
- * Two caps: a route that does not answer 402 at all (the `status` check failed) scores 0, and a run
- * that never reached the 402 (a free quota that was not used up) scores at most 50, since most of
- * the seller was not checked. `sell check --min-score` fails such a run whatever its score (see
- * `stoppedBefore402`).
+ * One cap: a route that does not answer 402 (the `status` check failed, including a run that never
+ * reached the 402 because a free quota was not used up) scores 0, since nothing showed that buyers
+ * must pay and most of the seller was not checked.
  */
-import type { Check, SellCheckReport } from './sellCheck.js';
+import type { Check } from './sellCheck.js';
 
 export const SCORE_WEIGHTS = { blockingFail: 40, fail: 15, warn: 5 } as const;
-/** The most a run that never reached the 402 can score. */
-export const UNCHECKED_402_CAP = 50;
 
 /** Checks whose failure does not stop a buyer from paying. Every other failure is blocking. */
 const NON_BLOCKING = [/^cache$/, /^head$/, /^mpp$/, /^mpp\[\d+\]\.(mirror|method)$/, /^offer\[\d+\]\.gasSponsoring$/, /^free-quota$/, /^credentials\./, /^discovery\./];
@@ -44,20 +41,8 @@ export function deductionOf(check: Pick<Check, 'id' | 'status' | 'blocking'>): n
   return 0;
 }
 
-/**
- * True when a run stopped before it read a 402 without a failed `status` check: a free quota that
- * was not used up (`--free-requests` too low, or 0). The 402 was never checked, so `sell check
- * --min-score` counts the run as blocking, like a route that does not answer 402.
- */
-export function stoppedBefore402(report: Pick<SellCheckReport, 'status' | 'checks'>): boolean {
-  return report.status !== 402 && !report.checks.some((c) => c.id === 'status' && c.status === 'fail');
-}
-
-/**
- * The score of one run; sets `deduction` on each check that costs points. `reached402` is false
- * when the run stopped before reading a 402.
- */
-export function scoreChecks(checks: Check[], reached402: boolean): number {
+/** The score of one run; sets `deduction` on each check that costs points. */
+export function scoreChecks(checks: Check[]): number {
   let score = 100;
   for (const c of checks) {
     const d = deductionOf(c);
@@ -66,7 +51,6 @@ export function scoreChecks(checks: Check[], reached402: boolean): number {
     score -= d;
   }
   if (checks.some((c) => c.id === 'status' && c.status === 'fail')) return 0;
-  if (!reached402) score = Math.min(score, UNCHECKED_402_CAP);
   return Math.max(0, score);
 }
 

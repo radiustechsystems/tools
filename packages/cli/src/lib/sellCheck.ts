@@ -252,7 +252,7 @@ export async function checkSeller(options: SellCheckOptions): Promise<SellCheckR
   const finish = (): SellCheckReport => {
     for (const c of checks) report.summary[c.status]++;
     report.ok = report.summary.fail === 0;
-    report.score = scoreChecks(checks, report.status === 402);
+    report.score = scoreChecks(checks);
     return report;
   };
 
@@ -278,15 +278,20 @@ export async function checkSeller(options: SellCheckOptions): Promise<SellCheckR
     const free: FreeQuota = { ...quota, served: 1, exhausted: false };
     report.freeQuota = free;
     const seen = () => `unpaid ${method} answered ${first.status} with RateLimit headers (${quotaText(free)}): a free quota`;
-    if (budget === 0) {
-      add('free-quota', 'info', `${seen()}, not used up (--free-requests 0), so the 402 was not checked`);
+    // From the outside, a real free quota and a missing paywall behind a rate limiter look the same,
+    // so a run that never reaches the 402 fails: nothing showed that buyers must pay.
+    const notReached = (why: string) => {
+      add('status', 'fail', `402 not reached: ${why}, so nothing showed that the route asks for payment`);
       report.status = first.status;
       return finish();
+    };
+    if (budget === 0) {
+      add('free-quota', 'info', `${seen()}, not used up (--free-requests 0)`);
+      return notReached('the free quota was not used up (--free-requests 0; raise it to check the 402)');
     }
     if (quota.remaining + 1 > budget) {
-      add('free-quota', 'warn', `${seen()}; reaching the 402 takes ${quota.remaining + 1} more unpaid requests, more than --free-requests ${budget}, so the 402 was not checked (raise --free-requests, or wait for the reset)`);
-      report.status = first.status;
-      return finish();
+      add('free-quota', 'warn', `${seen()}; reaching the 402 takes ${quota.remaining + 1} more unpaid requests, more than --free-requests ${budget}`);
+      return notReached(`the free quota was not used up (raise --free-requests to at least ${quota.remaining + 1}, or wait for the reset)`);
     }
     for (let sent = 0; sent < budget && quota && isServed(first); sent++) {
       await first.arrayBuffer().catch(() => undefined);
@@ -305,9 +310,8 @@ export async function checkSeller(options: SellCheckOptions): Promise<SellCheckR
     free.exhausted = first.status === 402;
     if (free.exhausted) add('free-quota', 'info', `free quota: ${free.served} unpaid ${method} request${free.served === 1 ? ' was' : 's were'} served (${quotaText(free)}), then 402`);
     else if (isServed(first)) {
-      add('free-quota', 'warn', `${seen()}; still served after ${free.served} unpaid requests (--free-requests ${budget}), so the 402 was not checked`);
-      report.status = first.status;
-      return finish();
+      add('free-quota', 'warn', `${seen()}; still served after ${free.served} unpaid requests (--free-requests ${budget})`);
+      return notReached(`still served after ${free.served} unpaid requests (raise --free-requests, or check that the route is paid)`);
     }
   }
   const firstBody = new Uint8Array(await first.arrayBuffer());
