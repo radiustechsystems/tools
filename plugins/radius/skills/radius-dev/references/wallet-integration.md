@@ -290,7 +290,7 @@ async function sendTransaction(walletClient, publicClient, address, to, amount) 
 Key differences from Ethereum that affect wallet integration:
 
 - **Stablecoin fees** — Gas is paid in stablecoins via the Turnstile mechanism. Users do not need to hold a separate gas token.
-- **Immediate finality** — Transactions finalize sub-second (~200-500ms typical). No need to wait for multiple confirmations.
+- **Immediate finality** — Transactions finalize sub-second: under 55 ms in the [October 2026 benchmark](https://www.radiustech.xyz/blog/11m-transactions-per-second-breaking-the-money-movement-bottleneck). No need to wait for multiple confirmations.
 - **Standard gas estimation** — Wallets estimate gas normally; Radius handles fee conversion behind the scenes.
 - **No reorgs** — Once confirmed, a transaction cannot be reversed by chain reorganization.
 

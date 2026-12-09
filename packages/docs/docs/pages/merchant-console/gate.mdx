@@ -241,6 +241,64 @@ Run the same image as a Deployment in front of your API's Service.
 
 4. **Set the project's client IP**, in the **Defaults** card of the project's **Settings**, to the header your ingress controller puts the caller's address in. ingress-nginx sets `X-Real-IP`.
 
+## Check API keys
+
+A policy can let callers with an API key skip paying (see [callers with an API key](/merchant-console/policy#callers-with-an-api-key)). Only you can tell a valid key, so your gate checks each key against your own records. Radius never sees your keys.
+
+### In a Worker
+
+Pass an `identify` hook to `withRadius()` or `radiusPolicy()`. With an **API key header** set in the policy, the SDK reads the key from it and passes it as `credential`. This needs `@radiustech/platform-sdk` 0.5.0 or later.
+
+```ts
+export default withRadius(handler, {
+  identify: async (request, env, { credential }) => {
+    if (!credential) return null; // no key: the policy charges as usual
+    const customer = await env.API_KEYS.get(credential);
+    return customer ?? false; // false: a key you refused
+  },
+});
+```
+
+| `identify` returns | Meaning                                | The gate                                                        |
+| ------------------ | -------------------------------------- | --------------------------------------------------------------- |
+| The customer's ID  | A key you verified                     | Applies your rules for callers with a valid key                 |
+| `false`            | A key you refused                      | Answers `401 invalid_credentials`, without counting or charging |
+| `null` or nothing  | No key, or a credential that isn't one | Applies your rules for callers without a key                    |
+
+Return only IDs you verified. A hook that returns the header as it came lets anyone through free by sending any value.
+
+Your handler learns how a request got through from `admission(request)`: the `caller` your hook returned, the `rule` that let it in, and whether it was `paid`. When no policy that takes keys is loaded, `admission()` returns `undefined`, so keep your own key check for that case:
+
+```ts
+import { admission } from '@radiustech/platform-sdk';
+
+const admitted = admission(request);
+if (!admitted) return checkApiKey(request); // the gate checked no keys
+```
+
+### In radius-gateway
+
+radius-gateway asks your auth service about each key, as nginx's `auth_request` does. Add its URL to `.env`:
+
+```bash
+AUTH_URL=http://host.docker.internal:3000/auth/check
+```
+
+For a request with a key in the policy's **API key header**, the gateway sends `GET` to `AUTH_URL` with that header as the caller sent it, such as `Authorization: Bearer <key>`. A request without a key, or paying with `Authorization: Payment`, isn't sent. Your service answers:
+
+| Your service answers                           | The gateway                                                                 |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `2xx`, with the customer's ID in `X-Caller-Id` | Applies your rules for callers with a valid key, counting limits by that ID |
+| `2xx` without `X-Caller-Id`                    | The same, counting limits per key                                           |
+| `401` or `403`                                 | Answers `401 invalid_credentials`, without counting or charging             |
+| Anything else, or nothing within 2s            | Answers `503 auth_unavailable`                                              |
+
+The gateway passes the customer's ID to your API in `X-Radius-Caller`, and drops any `X-Radius-Caller` a client sends, so your API can rely on it. The key itself still reaches your API in its header.
+
+Answers are cached for 60 seconds by a hash of the key, so a revoked key works until then. `AUTH_CACHE_TTL`, `AUTH_TIMEOUT` and `AUTH_CALLER_HEADER` change the cache time, the timeout and the ID header. The URL lives in the gateway's settings rather than the policy, so access to your Radius account can't send your customers' keys elsewhere.
+
+Without `AUTH_URL`, the gateway accepts the policy but checks no keys: keyholders pay like everyone else, and get `401 key_required` where no rule charges.
+
 ## Read the gate status
 
 The **Gate** page and the project overview show whether a gate is fetching the policy.

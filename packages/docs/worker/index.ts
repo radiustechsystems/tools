@@ -2,9 +2,9 @@
 // only the paths in `assets.run_worker_first` (wrangler.jsonc) reach this code:
 // - /api/try/*: the backend for the interactive "Try Radius" components, a faucet proxy and a priced
 //   route (/api/try/hello) that the Radius Platform policy of RADIUS_PROJECT_ID charges for.
-// - Pages and agent-facing files (Markdown twins, llms.txt, skills, robots.txt, sitemaps): served from
-//   static assets, with Markdown for requests that prefer it, recording agent requests in Workers Logs
-//   and Analytics Engine. Scripts, styles and images stay asset-first. Agent requests first pass the
+// - Pages and agent-facing files (Markdown twins, llms.txt, skills and their discovery index, robots.txt,
+//   sitemaps): served from static assets, with Markdown for requests that prefer it, recording agent
+//   requests in Workers Logs and Analytics Engine. Scripts, styles and images stay asset-first. Agent requests first pass the
 //   Radius Platform policy of RADIUS_PROJECT_ID, which allows, denies, rate-limits or charges them.
 import { Hono } from 'hono';
 import { createHandle, radiusPolicy, syncPolicy, syncPricingMd, type RadiusEnv } from '@radiustech/platform-sdk';
@@ -54,14 +54,16 @@ app.on(['GET', 'POST'], '/api/try/faucet/*', async (c) => {
 // (synced into RADIUS_POLICY, like the rest of the site's gating), not from this Worker. Unlike the page
 // gate, this route is charged for every caller, browsers included, because the /try page calls it from
 // one. The route was always paid, so until a policy has loaded it answers 503 instead of serving free.
-app.use('/api/try/hello', radiusPolicy<Env['Bindings']>({ noPolicy: 'deny' }));
+// `receipts` signs the 402's offers and each settled payment's receipt, as for the page gate below.
+app.use('/api/try/hello', radiusPolicy<Env['Bindings']>({ noPolicy: 'deny', receipts: true }));
 
 app.get('/api/try/hello', (c) => c.json({ message: 'Hello, world!' }));
 
 app.notFound((c) => c.json({ error: 'not found' }, 404));
 
 // Files written for agents and feed readers.
-const AGENT_FILE = /\.md$|^\/(?:llms\.txt|llms-full\.txt|robots\.txt|sitemap\.xml|sitemap\.txt|release-notes\.xml)$/;
+const AGENT_FILE =
+  /\.md$|^\/\.well-known\/agent-skills\/|^\/(?:llms\.txt|llms-full\.txt|robots\.txt|sitemap\.xml|sitemap\.txt|release-notes\.xml)$/;
 
 // A page URL: no file extension in the last segment (`/`, `/build/`, `/build/x402`).
 const PAGE = /(?:^|\/)[^/.]*$/;
@@ -98,8 +100,11 @@ function varyOnAccept(res: Response): Response {
 // reads the request's `cf.verifiedBotCategory` itself, so the policy decides what verified bots
 // (search engines, link previews, monitors, webhooks, AI crawlers) get. `pricingMd` serves the
 // project's published catalog at `/pricing.md` (an agent request, before the policy: never charged),
-// synced into RADIUS_POLICY by the cron trigger below.
-const radius = createHandle<Env['Bindings']>({ pricingMd: true });
+// synced into RADIUS_POLICY by the cron trigger below. `receipts` signs the offers in each 402 and a
+// receipt in each settled payment's PAYMENT-RESPONSE, with a key derived from RADIUS_API_KEY and
+// RADIUS_PROJECT_ID. With RADIUS_EVENTS_URL set (wrangler.jsonc), each paid request also reports its
+// payment events to the Radius Platform behind the response, so earnings show in the Merchant Console.
+const radius = createHandle<Env['Bindings']>({ pricingMd: true, receipts: true });
 
 // Serves pages and agent files, records the requests agents make, and gates agents with the policy.
 //
