@@ -36,6 +36,24 @@ export interface PaymentReceipt {
    * the offer. It is the server's report, not chain evidence: use `reconcilePayment` for that.
    */
   charge?: PaymentCharge;
+  /**
+   * The authorization this payment signed, filled by `createRadiusFetch` (not part of the protocol
+   * response). `reconcilePayment` uses it to tie the settlement transaction to this payment.
+   */
+  authorization?: PaymentAuthorization;
+}
+
+/**
+ * The signed authorization of a payment, as the chain identifies it. Not secret on its own (it
+ * holds no signature).
+ */
+export interface PaymentAuthorization {
+  /** `eip3009`: a `transferWithAuthorization`; `permit2`: a Permit2 signature transfer. */
+  kind: 'eip3009' | 'permit2';
+  /** bytes32 hex (EIP-3009) or a decimal string (Permit2). */
+  nonce: string;
+  /** The address that signed it. */
+  from?: string;
 }
 
 /**

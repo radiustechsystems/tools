@@ -147,9 +147,10 @@ What you get, on the wire, with no Radius-specific client knowledge required:
 
 - Unpaid request → `402` with a `PAYMENT-REQUIRED` header: `exact` scheme, SBC via EIP-3009
   (the transfer method the facilitator lists first, so no approval and no gas for the payer;
-  Permit2 is offered only if a facilitator lists it first), with `eip2612GasSponsoring` declared
-  when the facilitator supports it, which lets a first-time Permit2 payer skip the approval
-  transaction.
+  Permit2 is offered only if a facilitator lists it first). A Permit2 offer comes with
+  `eip2612GasSponsoring` declared when the facilitator supports it, which lets a first-time
+  Permit2 payer skip the approval transaction; an EIP-3009 offer needs no approval and declares
+  nothing.
 - Paid request (`PAYMENT-SIGNATURE`) → settled on Radius through the Radius facilitator
   **before** your handler runs, with `/settle` as the only facilitator call (core makes no
   separate `/verify`). `settle: 'after'` switches to the x402 default flow: `/verify`, your
@@ -171,8 +172,9 @@ What you get, on the wire, with no Radius-specific client knowledge required:
   them from `onSettlement`. Only rejections and failures are `402`. `onSettlement(outcome, context)` reports every attempt (`settled`, `pending`, `unknown`,
   `rejected`, `failed`) with the signed payment; `classifySettlement` replaces the rule that
   recognises a pending answer.
-- `eip2612GasSponsoring` is declared only when the facilitator's `/supported` lists it
-  (`gasSponsoring: true | false` overrides), so clients never send a permit nobody will honour.
+- `eip2612GasSponsoring` is declared only when the 402 carries a Permit2 offer and that offer's
+  facilitator lists it in `/supported` (`gasSponsoring: true | false` overrides the facilitator
+  check), so clients never send a permit nobody will honour.
 - No I/O at module scope (Workers-safe): the SDK's handlers fetch the facilitator's `/supported`
   lazily on the first paid request after each cold start. The upstream adapters fetch it at
   construction by default (fine on Node; pass their `syncFacilitatorOnStart: false` and call
@@ -223,7 +225,7 @@ assertRadiusSupported(server, radius);   // throws if no facilitator reported `e
   `FacilitatorResponseError`: the outcome is unknown, and a settle may have reached the chain.
   Answer with a 5xx, not as a rejected payment.
 - You build the routes and 402s, so declare `eip2612GasSponsoring` yourself if you want it (the
-  scheme removes the declaration when the facilitator does not support it). To settle Base
+  scheme removes the declaration unless a Permit2 offer's facilitator supports it). To settle Base
   elsewhere than the Radius facilitator: `networks: [{ network: 'base', facilitator: { url } }]`.
 - `networks` takes the same entries as `createRadiusServer`, default Radius mainnet; `gasSponsoring`
   is the same option.
@@ -280,7 +282,10 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   `receipt.asset` / `receipt.decimals` name the token. A receipt is the server's report, not proof:
   `payFetch.reconcilePayment(receipt, offer)` (or `reconcilePayment` from `radius-sdk/client`)
   checks the token, payer, recipient and amount on chain and returns `confirmed`, `no_charge`,
-  `mismatch`, `reverted`, or `unresolved` when the evidence is not available yet.
+  `mismatch`, `reverted`, or `unresolved` when the evidence is not available yet. For EIP-3009 it
+  also requires the token's `AuthorizationUsed` event for the signed nonce (`receipt.authorization`),
+  so an earlier identical payment cannot stand in for this one (`authorization_not_used`); Permit2
+  has no such event, so there a matching transfer is all it checks.
 - Pending and unknown outcomes: `payFetch.pay(url)` resolves with a typed outcome (`settled`,
   `pending`, `unknown`, `rejected`, `failed`, or `not_required`) instead of throwing once a payment
   was signed. A `pending` or `unknown` one carries `outcome.pending`, and
@@ -492,6 +497,8 @@ tokens are reported in `tokens` but not valued 1:1 in `total`.
 | `'testnet'` / `'radius-testnet'`   | Radius Test Network, 72344 | SBC   | facilitator.testnet.radiustech.xyz |
 | `'base'`                           | Base, 8453                 | USDC  | facilitator.radiustech.xyz         |
 | `'base-sepolia'`                   | Base Sepolia, 84532        | USDC  | facilitator.testnet.radiustech.xyz |
+| `'tempo'`                          | Tempo, 4217                | OUSD  | facilitator.radiustech.xyz         |
+| `'tempo-moderato'`                 | Tempo Moderato, 42431      | OUSD  | facilitator.testnet.radiustech.xyz |
 
 <!-- networks:end -->
 

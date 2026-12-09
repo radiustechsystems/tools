@@ -9,7 +9,7 @@ import { toTokenAtomic, type TokenAmount, type TxResult } from '../erc20.js';
 import { RadiusPaymentError } from '../errors.js';
 import { describeSupportedSchemes } from '../schemes.js';
 import { PERMIT2_ADDRESS, explorerTxUrl, isNetworkId, overridesOf, resolveNetwork, type Address, type NetworkInput, type NetworkName, type NetworkOverrides, type PaymentNetwork } from '../networks.js';
-import { decodeMppReceipt, decodePaymentReceipt, validatePaymentReceipt, type InvalidReceiptDetails, type PaymentReceipt } from '../receipt.js';
+import { decodeMppReceipt, decodePaymentReceipt, validatePaymentReceipt, type InvalidReceiptDetails, type PaymentAuthorization, type PaymentReceipt } from '../receipt.js';
 import { MPP_INTENT, MPP_METHOD, MPP_RECEIPT_HEADER, mppChallengeNonce, mppSource, parseMppChallenges, serializeMppCredential, type MppChallenge } from '../mpp.js';
 import { getSettlement, reconcilePayment, type PaymentReconciliation, type ReconcileOffer, type ReconcileOptions, type Settlement } from '../settlement.js';
 import { isPermit2NonceUsed } from '../permit2.js';
@@ -116,7 +116,7 @@ export interface PaymentRejectedDetails {
  * `validBefore` identify it on chain: an EIP-3009 `authorizationState(from, nonce)` or a Permit2
  * nonce bit. Until `validBefore`, whoever holds the signed payment can settle it.
  */
-export interface SignedAuthorization {
+export interface SignedAuthorization extends PaymentAuthorization {
   kind: 'eip3009' | 'permit2';
   from: Address;
   /** bytes32 hex (EIP-3009) or a decimal string (Permit2). */
@@ -1232,8 +1232,10 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
    * unknown, and another `4xx` is a refusal that settled nothing. Throws `invalid_receipt` like `payFetch`,
    * with `content` (the response the caller gets: after a redirect, the followed one) in `details.response`.
    */
-  const inspect = async (res: Response, offer: PaymentOffer, content: Response = res): Promise<Inspection> => {
+  const inspect = async (res: Response, offer: PaymentOffer, content: Response = res, authorization?: PaymentAuthorization): Promise<Inspection> => {
     const receipt = offer.protocol === 'x402' ? x402Receipt(res, offer, content) : mppReceipt(res, offer);
+    // The signed authorization goes on the receipt so `reconcilePayment` can tie the transaction to this payment.
+    if (receipt && authorization) receipt.authorization = { kind: authorization.kind, nonce: authorization.nonce, from: authorization.from };
     const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'));
     let status: SettlementStatus;
     let reason: string;
@@ -1291,7 +1293,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
     }
     let seen: Inspection;
     try {
-      seen = await inspect(second, offer, sent.result ?? second);
+      seen = await inspect(second, offer, sent.result ?? second, pending.authorization);
     } catch (error) {
       const reason = `The seller's receipt could not be trusted: ${errorMessage(error)}`;
       return { status: 'unknown', offer, attempts, pending: unsettled(pending, 'unknown', reason), reason, response: sent.result ?? second, error };
@@ -1465,7 +1467,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       // x402 core (and so upstream adapters) answers a pending settlement with a 402 too: keep that payment resumable.
       let pending: PendingPayment | undefined;
       try {
-        const seen = await inspect(second, offer);
+        const seen = await inspect(second, offer, second, sent.pending.authorization);
         if (seen.status === 'pending' || seen.status === 'unknown') pending = unsettled(sent.pending, seen.status, seen.reason, seen);
       } catch {
         /* an untrusted receipt on a rejection changes nothing */
@@ -1478,7 +1480,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       throw new RadiusPaymentError('payment_rejected', message, details);
     }
     if (sent.error !== undefined) throw sent.error; // the redirect after payment failed
-    const seen = await inspect(second, offer, sent.result ?? second); // throws invalid_receipt, as before
+    const seen = await inspect(second, offer, sent.result ?? second, sent.pending.authorization); // throws invalid_receipt, as before
     if (seen.receipt) await reportPaid(seen.receipt, offer);
     if (seen.status === 'pending' || seen.status === 'unknown') await reportPending(unsettled(sent.pending, seen.status, seen.reason, seen));
     return sent.result ?? second;
@@ -1708,7 +1710,7 @@ export type {
 } from '../permit2.js';
 export { getPaymentReceipt, decodePaymentReceipt, decodeMppReceipt, parseUptoSettlementAmount, validatePaymentReceipt } from '../receipt.js';
 export type { MppChallenge } from '../mpp.js';
-export type { PaymentReceipt, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from '../receipt.js';
+export type { PaymentReceipt, PaymentAuthorization, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from '../receipt.js';
 export { RadiusPaymentError } from '../errors.js';
 export { SETTLEMENT_PENDING_REASON, SETTLEMENT_UNKNOWN_REASON, classifySettlement, isTerminalSettlement } from '../outcome.js';
 export type { SettlementStatus, SettlementClassifier, SettleResponseLike } from '../outcome.js';

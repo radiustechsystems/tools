@@ -32,7 +32,7 @@ Your organization has one `pricing.md`. It opens with your organization's name a
 - Rate limit: 10 requests per second per caller
 ```
 
-This is the file as Radius writes it: prices are in US dollars per request, with a `$`. An endpoint with rules for verified agents also carries a `Who pays` line, and a catalog in test mode carries `Mode: test (no real money)`, so agents know nobody pays real money.
+This is the file as Radius writes it: prices are in US dollars per request, with a `$`. An endpoint with rules for verified agents also carries a `Who pays` line, and a catalog in test mode carries `Mode: test (no real money)`, so agents know nobody pays real money. A catalog whose policy takes [API keys](/merchant-console/policy#callers-with-an-api-key) carries `API key instead of payment` with the header, such as `authorization: Bearer <key>`, so agents that have a key know where it goes.
 
 ## Publish a catalog
 

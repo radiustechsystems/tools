@@ -7,10 +7,6 @@
 # Specific paths MUST come before splat (*) catch-alls.
 # =============================================================================
 
-# --- Canonical markdown file URLs -------------------------------------------
-
-/*.md/                     /:splat.md                              301
-
 # --- Individual /reference paths with non-default destinations -------------
 
 /reference/eth_chainid      /reference/network  301
@@ -19,7 +15,6 @@
 
 /concepts/ethereum-transaction-types  /reference/ethereum-compatibility  301
 /concepts/web3-libraries              /reference/json-rpc      301
-/concepts/*                           /reference/ethereum-compatibility  301
 
 # --- Old page URL redirect ------------------------------------------------
 
@@ -33,7 +28,6 @@
 
 /use-cases                  /build/                                     301
 /use-cases/                 /build/                                     301
-/use-cases/*                /build/examples/:splat                      301
 /differentiators/designed-for-internet-of-tomorrow      /architecture/execution-and-compatibility     301
 /differentiators/designed-for-internet-of-tomorrow/     /architecture/execution-and-compatibility/    301
 /differentiators/designed-for-internet-of-tomorrow.md   /architecture/execution-and-compatibility.md  301
@@ -58,8 +52,6 @@
 /dashboard                                              /build/dashboard                              301
 /dashboard/                                             /build/dashboard/                             301
 /dashboard.md                                           /build/dashboard.md                           301
-# Crawlers still follow two broken links from a cached copy of the old /dashboard page
-/dashboard/*                                            /build/dashboard/                             301
 /make-payments                                          /build/make-payments                          301
 /make-payments/                                         /build/make-payments/                         301
 /make-payments.md                                       /build/make-payments.md                       301
@@ -113,3 +105,66 @@
 /quickstart/javascript.md                               /build.md                                     301
 /contact                                                https://www.radiustech.xyz/contact            301
 /contact/                                               https://www.radiustech.xyz/contact            301
+
+# --- 404s agents hit (30 days to 2026-12-03) --------------------------------
+
+/quickstart                                             /build                                        301
+/quickstart/                                            /build/                                       301
+/quickstart.md                                          /build.md                                     301
+/console                                                /merchant-console                             301
+/console/                                               /merchant-console/                            301
+/console.md                                             /merchant-console.md                          301
+/merchant-console/api-keys                              /merchant-console/gate                        301
+/merchant-console/api-keys/                             /merchant-console/gate/                       301
+/merchant-console/api-keys.md                           /merchant-console/gate.md                     301
+/solutions                                              /                                             301
+/solutions/                                             /                                             301
+/solutions.md                                           /index.md                                     301
+/docs                                                   /                                             301
+/docs/                                                  /                                             301
+/changelog                                              /release-notes                                301
+/changelog/                                             /release-notes/                               301
+/changelog.md                                           /release-notes.md                             301
+/radius-sdks                                            /reference/radius-sdk                         301
+/radius-sdks/                                           /reference/radius-sdk/                        301
+/concepts                                               /architecture                                 301
+/concepts/                                              /architecture/                                301
+/developer-resources/ethereum-divergence/               /reference/ethereum-compatibility/            301
+/developer-resources/ethereum-divergence.md             /reference/ethereum-compatibility.md          301
+/get-started/getting-started                            /build                                        301
+/get-started/getting-started/                           /build/                                       301
+/get-started/getting-started.md                         /build.md                                     301
+/how-to                                                 /build/                                       301
+/how-to/get-testnet-tokens                              /build/wallet                                 301
+/how-to/get-testnet-eth-and-tokens                      /build/wallet                                 301
+/llms/about                                             /why-radius                                   301
+/llms/about/                                            /why-radius/                                  301
+/llms/about.md                                          /why-radius.md                                301
+/llms/radius-vs-blockchain                              /why-radius                                   301
+/llms/radius-vs-blockchain/                             /why-radius/                                  301
+/llms/radius-vs-blockchain.md                           /why-radius.md                                301
+/llms/settlement-layer-comparison                       /why-radius                                   301
+/llms/settlement-layer-comparison/                      /why-radius/                                  301
+/llms/settlement-layer-comparison.md                    /why-radius.md                                301
+/llms/agentic-payment-stack                             /architecture                                 301
+/llms/agentic-payment-stack/                            /architecture/                                301
+/llms/agentic-payment-stack.md                          /architecture.md                              301
+/llms/monetize-for-agentic-internet                     /merchant-console                             301
+/llms/monetize-for-agentic-internet/                    /merchant-console/                            301
+/llms/monetize-for-agentic-internet.md                  /merchant-console.md                          301
+
+# --- Rules with splats or placeholders: keep them last ----------------------
+# Cloudflare counts every rule from the first splat or placeholder onward as dynamic and reads only 100
+# of those, skipping the rest of the file.
+
+# Canonical markdown file URLs
+/*.md/                     /:splat.md                              301
+/concepts/*                           /reference/ethereum-compatibility  301
+/use-cases/*                /build/examples/:splat                      301
+# Crawlers still follow two broken links from a cached copy of the old /dashboard page
+/dashboard/*                                            /build/dashboard/                             301
+/how-to/*                                               /build/                                       301
+/llms/*                                                 /llms.txt                                     301
+# Old pages linked {TESTNET_DASHBOARD_URL} placeholders relative to themselves; crawlers still follow them.
+/getting-started/*                                      /build/                                       301
+/developer-resources/*                                  /reference/                                   301

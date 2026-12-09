@@ -2,12 +2,15 @@ export {
   SBC,
   USDC_BASE,
   USDC_BASE_SEPOLIA,
+  OUSD,
   PERMIT2_ADDRESS,
   X402_EXACT_PERMIT2_PROXY,
   radiusMainnet,
   radiusTestnet,
   baseMainnet,
   baseSepolia,
+  tempoMainnet,
+  tempoModerato,
   PRESET_NETWORKS,
   PRESET_NAMES,
   NETWORK_NAMES,
@@ -17,6 +20,8 @@ export {
   radiusTestnetChain,
   baseChain,
   baseSepoliaChain,
+  tempoChain,
+  tempoModeratoChain,
   definePaymentNetwork,
   resolveNetwork,
   presetForChainId,
@@ -81,7 +86,7 @@ export type { Price } from './amounts.js';
 export { RadiusPaymentError } from './errors.js';
 export type { RadiusPaymentErrorCode } from './errors.js';
 export { decodePaymentReceipt, decodeMppReceipt, getPaymentReceipt, parseUptoSettlementAmount, validatePaymentReceipt, PAYMENT_RESPONSE_HEADER } from './receipt.js';
-export type { PaymentReceipt, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from './receipt.js';
+export type { PaymentReceipt, PaymentAuthorization, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from './receipt.js';
 // Reconciliation reads the chain with viem, so `reconcilePayment` lives on `radius-sdk/client`; only the types are re-exported here.
 export type { Settlement, SettlementTransfer, PaymentReconciliation, ReconciliationStatus, ReconciliationReason, ReconcileOffer, ReconcileOptions } from './settlement.js';
 export { SETTLEMENT_PENDING_REASON, SETTLEMENT_UNKNOWN_REASON, classifySettlement, isTerminalSettlement } from './outcome.js';

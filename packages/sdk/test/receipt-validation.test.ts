@@ -34,10 +34,23 @@ const transfer = (token: Address, from: Address, to: Address, value: bigint) => 
   transactionHash: TX,
 });
 
+const AUTHORIZATION_USED = parseAbiItem('event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)');
+const NONCE = `0x${'11'.repeat(32)}` as Hex;
+const OTHER_NONCE = `0x${'22'.repeat(32)}` as Hex;
+const authorizationUsed = (token: Address, authorizer: Address, nonce: Hex) => ({
+  address: token,
+  topics: encodeEventTopics({ abi: [AUTHORIZATION_USED], eventName: 'AuthorizationUsed', args: { authorizer, nonce } }),
+  data: '0x' as Hex,
+  blockNumber: 7n,
+  logIndex: 1,
+  transactionHash: TX,
+});
+
 /** A client whose node answers `getTransactionReceipt` with `logs` (or an error / not-found). */
-function chain(logs: ReturnType<typeof transfer>[], opts: { status?: 'success' | 'reverted'; error?: string } = {}): PublicClient {
+function chain(logs: { address: Address; topics: unknown[]; data: Hex }[], opts: { status?: 'success' | 'reverted'; error?: string; calls?: { n: number } } = {}): PublicClient {
   return {
     getTransactionReceipt: async () => {
+      if (opts.calls) opts.calls.n++;
       if (opts.error) throw new Error(opts.error);
       return { status: opts.status ?? 'success', blockNumber: 7n, logs };
     },
@@ -161,6 +174,36 @@ describe('reconcilePayment', () => {
     expect(await reconcilePayment(receipt(), exactOffer, { client: chain([], { error: `Transaction with hash "${TX}" could not be found.` }) })).toMatchObject({ status: 'unresolved', reason: 'not_found', transaction: TX });
     expect(await reconcilePayment(receipt(), exactOffer, { client: chain([], { error: 'socket hang up' }) })).toMatchObject({ status: 'unresolved', reason: 'rpc_error' });
     expect(await reconcilePayment(receipt({ success: false, transaction: undefined }), exactOffer, { client: chain([]) })).toMatchObject({ status: 'unresolved', reason: 'receipt_failed' });
+  });
+
+  it('reads the chain for a failed receipt that names a transaction: a reported failure can still have landed', async () => {
+    const calls = { n: 0 };
+    const landed = await reconcilePayment(receipt({ success: false, errorReason: 'timeout' }), exactOffer, { client: chain([transfer(ASSET, PAYER, PAY_TO, 1000n)], { calls }) });
+    expect(landed).toMatchObject({ status: 'confirmed', confirmed: 1000n, reported: 1000n, transaction: TX });
+    expect(calls.n).toBe(1);
+    expect(await reconcilePayment(receipt({ success: false }), exactOffer, { client: chain([], { status: 'reverted' }) })).toMatchObject({ status: 'reverted', confirmed: 0n });
+    expect(await reconcilePayment(receipt({ success: false }), exactOffer, { client: chain([], { error: 'not found' }) })).toMatchObject({ status: 'unresolved', reason: 'not_found' });
+    // `receipt_failed` stays for a failed receipt with no (well-formed) transaction, without reading the chain.
+    const none = { n: 0 };
+    expect(await reconcilePayment(receipt({ success: false, transaction: 'nope' }), exactOffer, { client: chain([], { calls: none }) })).toMatchObject({ status: 'unresolved', reason: 'receipt_failed' });
+    expect(none.n).toBe(0);
+  });
+
+  it('ties an EIP-3009 payment to its authorization: a transfer with another nonce is not this payment', async () => {
+    const authorization = { kind: 'eip3009' as const, from: PAYER, nonce: NONCE };
+    const pay = transfer(ASSET, PAYER, PAY_TO, 1000n);
+    expect(await reconcilePayment(receipt(), exactOffer, { authorization, client: chain([pay, authorizationUsed(ASSET, PAYER, NONCE)]) })).toMatchObject({ status: 'confirmed', confirmed: 1000n });
+    // Right token, payer, payee and amount, but an earlier payment's nonce: a seller citing another settlement.
+    const other = await reconcilePayment(receipt(), exactOffer, { authorization, client: chain([pay, authorizationUsed(ASSET, PAYER, OTHER_NONCE)]) });
+    expect(other).toMatchObject({ status: 'mismatch', reason: 'authorization_not_used', confirmed: 1000n });
+    // No event at all, the event from another contract, or for another authorizer.
+    expect(await reconcilePayment(receipt(), exactOffer, { authorization, client: chain([pay]) })).toMatchObject({ status: 'mismatch', reason: 'authorization_not_used' });
+    expect(await reconcilePayment(receipt(), exactOffer, { authorization, client: chain([pay, authorizationUsed(OTHER_TOKEN, PAYER, NONCE)]) })).toMatchObject({ reason: 'authorization_not_used' });
+    expect(await reconcilePayment(receipt(), exactOffer, { authorization, client: chain([pay, authorizationUsed(ASSET, STRANGER, NONCE)]) })).toMatchObject({ reason: 'authorization_not_used' });
+    // The receipt's own authorization (as createRadiusFetch records it) is used by default.
+    expect(await reconcilePayment(receipt({ authorization }), exactOffer, { client: chain([pay, authorizationUsed(ASSET, PAYER, OTHER_NONCE)]) })).toMatchObject({ reason: 'authorization_not_used' });
+    // Permit2 emits no such event: a matching transfer is all the chain can show (documented limit).
+    expect(await reconcilePayment(receipt(), exactOffer, { authorization: { kind: 'permit2', from: PAYER, nonce: '7' }, client: chain([pay]) })).toMatchObject({ status: 'confirmed' });
   });
 
   it('is available on payFetch, with this wallet as the payer', async () => {

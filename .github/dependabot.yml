@@ -1,0 +1,19 @@
+# Opens a pull request when a new @radiustech/platform-sdk is on npm. The docs Worker
+# (packages/docs) gates agent traffic with it. Other dependencies are left alone.
+# Below 1.0 each minor release can break, so read the SDK changelog's upgrade notes
+# before approving. The main ruleset still needs an approving review.
+version: 2
+updates:
+  - package-ecosystem: npm
+    # The pnpm workspace root: Dependabot updates packages/docs/package.json and pnpm-lock.yaml.
+    directory: /
+    schedule:
+      interval: daily
+    allow:
+      - dependency-name: "@radiustech/platform-sdk"
+    versioning-strategy: increase
+    open-pull-requests-limit: 2
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(docs)"

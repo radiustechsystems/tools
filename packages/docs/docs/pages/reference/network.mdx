@@ -13,28 +13,28 @@ Use this page to configure wallets and apps for Radius. It includes network valu
 
 ### Radius Network
 
-| Setting             | Value                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Network name**    | {MAINNET_NAME}                                                                                         |
-| **RPC endpoint**    | {MAINNET_RPC_URL}                                                                                      |
-| **Chain ID**        | {MAINNET_CHAIN_ID}                                                                                     |
-| **CAIP-2**          | {MAINNET_CAIP2}                                                                                        |
-| **Currency symbol** | {NATIVE_TOKEN}                                                                                         |
-| **Explorer**        | {MAINNET_DASHBOARD_URL}                                                                                |
-| **Faucet (API)**    | [https://network.radiustech.xyz/api/v1/docs#faucet](https://network.radiustech.xyz/api/v1/docs#faucet) |
+| Setting             | Value                                                              |
+| ------------------- | ------------------------------------------------------------------ |
+| **Network name**    | {MAINNET_NAME}                                                     |
+| **RPC endpoint**    | {MAINNET_RPC_URL}                                                  |
+| **Chain ID**        | {MAINNET_CHAIN_ID}                                                 |
+| **CAIP-2**          | {MAINNET_CAIP2}                                                    |
+| **Currency symbol** | {NATIVE_TOKEN}                                                     |
+| **Explorer**        | {MAINNET_DASHBOARD_URL}                                            |
+| **Faucet (API)**    | [Faucet API](/reference/faucet-api) (0.01 SBC per address per day) |
 
 ### Radius Testnet
 
-| Setting                | Value                                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Network name**       | {TESTNET_NAME}                                                                                         |
-| **RPC endpoint**       | {TESTNET_RPC_URL}                                                                                      |
-| **Chain ID**           | {TESTNET_CHAIN_ID}                                                                                     |
-| **CAIP-2**             | {TESTNET_CAIP2}                                                                                        |
-| **Currency symbol**    | {NATIVE_TOKEN}                                                                                         |
-| **Explorer**           | {TESTNET_DASHBOARD_URL}                                                                                |
-| **Faucet (Dashboard)** | [https://testnet.radiustech.xyz/wallet](https://testnet.radiustech.xyz/wallet)                         |
-| **Faucet (API)**       | [https://testnet.radiustech.xyz/api/v1/docs#faucet](https://testnet.radiustech.xyz/api/v1/docs#faucet) |
+| Setting                | Value                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| **Network name**       | {TESTNET_NAME}                                                                 |
+| **RPC endpoint**       | {TESTNET_RPC_URL}                                                              |
+| **Chain ID**           | {TESTNET_CHAIN_ID}                                                             |
+| **CAIP-2**             | {TESTNET_CAIP2}                                                                |
+| **Currency symbol**    | {NATIVE_TOKEN}                                                                 |
+| **Explorer**           | {TESTNET_DASHBOARD_URL}                                                        |
+| **Faucet (Dashboard)** | [https://testnet.radiustech.xyz/wallet](https://testnet.radiustech.xyz/wallet) |
+| **Faucet (API)**       | [Faucet API](/reference/faucet-api)                                            |
 
 ## Add Radius to a wallet
 
@@ -98,11 +98,11 @@ Radius is EVM compatible, but some methods differ from Ethereum behavior:
 
 See [JSON-RPC API](/reference/json-rpc/methods) for method details and [Ethereum compatibility](/reference/ethereum-compatibility) for rationale.
 
-## Get testnet funds
+## Get SBC
 
-Use the <a href={`${TESTNET_DASHBOARD_URL}${FAUCET_DASHBOARD_PATH}`}>Radius testnet faucet</a> (Dashboard) to claim SBC tokens with a point-and-click interface.
+**Testnet:** use the <a href={`${TESTNET_DASHBOARD_URL}${FAUCET_DASHBOARD_PATH}`}>Radius testnet faucet</a> (Dashboard) to claim SBC with a point-and-click interface. For scripts and agents, call the [Faucet API](/reference/faucet-api), `radius-cli wallet faucet` or `fund()` in radius-sdk; [Create and fund a wallet](/build/wallet) walks through it.
 
-For programmatic and agent access, use [Create and Fund a Wallet](/build/wallet). The agentic faucet flow is available on testnet only — use the Dashboard or bridge stablecoins for mainnet.
+**Mainnet:** the [Faucet API](/reference/faucet-api) sends 0.01 SBC per address per day, enough for a few test payments. To fund a wallet with more, [bridge SBC or USDC from Base](/build/bridge).
 
 ## x402 facilitator endpoints
 
