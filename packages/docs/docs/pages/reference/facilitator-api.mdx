@@ -29,43 +29,58 @@ Returns the facilitator's supported networks, schemes, and signer addresses.
 | `kinds[].x402Version`               | `number` | Protocol version (`1` or `2`)                                                                                                   |
 | `kinds[].scheme`                    | `string` | Payment scheme (for example, `exact`)                                                                                           |
 | `kinds[].network`                   | `string` | CAIP-2 network identifier                                                                                                       |
+| `kinds[].asset`                     | `string` | Token contract address                                                                                                          |
 | `kinds[].extra`                     | `object` | Scheme-specific metadata                                                                                                        |
 | `kinds[].extra.assetTransferMethod` | `string` | Transfer method: `eip3009` or `permit2` (Radius), or `erc2612` (Stablecoin.xyz)                                                 |
 | `kinds[].extra.name`                | `string` | EIP-712 domain name of the token (also the permit domain)                                                                       |
 | `kinds[].extra.version`             | `string` | EIP-712 domain version of the token (also the permit domain)                                                                    |
+| `kinds[].extra.facilitatorAddress`  | `string` | (`upto` kinds only) Address the payer's Permit2 authorization names as the facilitator                                          |
 | `extensions`                        | `array`  | Supported protocol extensions (for example, `eip2612GasSponsoring` for gasless Permit2 approval, which applies to Permit2 only) |
-| `signers`                           | `object` | Map of CAIP-2 patterns to signer addresses                                                                                      |
+| `signers`                           | `object` | Map of CAIP-2 network identifiers to the addresses that submit settlement transactions on that network                          |
 
-**Example response (Radius mainnet facilitator):**
+**Example response (Radius mainnet facilitator, shortened):**
 
-```json
+```jsonc
 {
   "kinds": [
     {
       "x402Version": 2,
       "scheme": "exact",
       "network": "eip155:723487",
+      "asset": "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb",
       "extra": {
         "assetTransferMethod": "eip3009",
         "name": "Stable Coin",
-        "version": "1"
-      }
+        "version": "1",
+      },
     },
     {
       "x402Version": 2,
       "scheme": "exact",
       "network": "eip155:723487",
+      "asset": "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb",
       "extra": {
         "assetTransferMethod": "permit2",
         "name": "Stable Coin",
-        "version": "1"
-      }
-    }
+        "version": "1",
+      },
+    },
+    // … the `upto` kind on Radius, then the kinds for Base (eip155:8453) and Tempo (eip155:4217)
   ],
   "extensions": ["eip2612GasSponsoring"],
-  "signers": {}
+  "signers": {
+    "eip155:723487": [
+      "0x010aD01F0D6016e8e084b25fAc5ae909344644f5",
+      "0x0155c441e514A7cBeE6E628A417aC3cA0a5DD430",
+      // … the rest of the settlement wallet pool
+    ],
+    "eip155:8453": [/* the same addresses */],
+    "eip155:4217": [/* the same addresses */],
+  },
 }
 ```
+
+The mainnet facilitator settles on Radius, Base and Tempo, so its response lists kinds for all three. `signers` lists the facilitator's settlement wallet pool for each network it settles on; today every network has the same pool. The pool changes as wallets are added or rotated, so read it from `/supported` instead of copying it. See [Track settlements](#track-settlements).
 
 The Radius testnet facilitator (`https://facilitator.testnet.radiustech.xyz/supported`) returns an equivalent response with `"network": "eip155:72344"`.
 
@@ -484,6 +499,27 @@ A held payment is held, not lost. The amount sits in the ReceivePolicyGuard unde
 | `payment_held_by_receive_policy` | The transfer mined but the recipient's receive policy diverted it to the guard      | Don't retry the same recipient; reclaim from the guard (see [Held payments](#held-payments)) |
 
 See [x402 payments — Troubleshooting](/build/x402#troubleshooting) for details.
+
+## Track settlements
+
+Use this section if you index x402 payments, for example for an explorer, a directory or an analytics dashboard, and want to count the payments the Radius facilitator settles.
+
+1. Read `GET /supported` for the networks, tokens and settlement addresses. Refresh `signers` regularly: the pool changes.
+2. On each network, find transactions sent by an address in `signers` for that network.
+3. In those transactions, count the `Transfer` events of the tokens below. An `eip3009` payment is a `transferWithAuthorization` call on the token. A `permit2` payment goes through the canonical `x402ExactPermit2Proxy` at `0x402085c248EeA27D92E8b30b2C58ed07f9E20001`. Both emit the token's `Transfer` to the seller's `payTo` address.
+
+Tokens the mainnet facilitator settles:
+
+| Network | CAIP-2          | Token          | Address                                      | Decimals |
+| ------- | --------------- | -------------- | -------------------------------------------- | -------- |
+| Radius  | `eip155:723487` | SBC            | `0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb` | 6        |
+| Base    | `eip155:8453`   | USDC           | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6        |
+| Base    | `eip155:8453`   | SBC            | `0xfdcC3dd6671eaB0709A4C0f3F53De9a333d80798` | 18       |
+| Tempo   | `eip155:4217`   | OpenUSD (OUSD) | `0x20c0000000000000000000006a37da5c996874be` | 6        |
+
+SBC has 18 decimals on Base but 6 on Radius, so take decimals per network, never per symbol. Radius has no USDC: payments on Radius settle in SBC. SBC, USDC and OUSD are USD stablecoins, so count 1 token (for example `1 SBC`) as 1 USD of volume.
+
+Radius Network's RPC is `https://rpc.radiustech.xyz` and its explorer is `https://network.radiustech.xyz`. See [Network and RPC](/reference/network).
 
 ## Note for facilitator operators
 
