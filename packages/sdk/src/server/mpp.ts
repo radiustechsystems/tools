@@ -1,6 +1,8 @@
 import { FacilitatorResponseError, getFacilitatorResponseError, type FacilitatorClient } from '@x402/core/server';
 import { decodePaymentRequiredHeader } from '@x402/core/http';
-import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
+import { SettleError, type PaymentPayload, type PaymentRequirements, type SettleResponse } from '@x402/core/types';
+import type { SettlementClassifier } from '../outcome.js';
+import { SettlementUnknownError } from './facilitator.js';
 import { explorerTxUrl, type PaymentNetwork } from '../networks.js';
 import type { PaymentReceipt } from '../receipt.js';
 import {
@@ -33,12 +35,21 @@ export interface MppServerOptions {
 export interface MppHost {
   readonly networks: readonly PaymentNetwork[];
   facilitatorFor(network: PaymentNetwork): FacilitatorClient;
+  readonly classifySettlement: SettlementClassifier;
+  /** Only `'before'` keeps credentials whose settlement is unsettled (`'after'` delivers instead). */
+  readonly settleMode?: 'before' | 'after';
 }
 
-/** Outcome of an MPP credential check: settle-ready details, or the reason to answer 402 / 502. */
+/** At most this many unsettled credentials are remembered per instance; the oldest go first. */
+const MAX_UNSETTLED = 10_000;
+
+/**
+ * Outcome of an MPP credential check: settle-ready details, or the reason to answer 402 / 502 / 503.
+ * A failed settle carries the facilitator's `settle` response, or the `error` when it gave none.
+ */
 export type MppVerification =
   | { ok: true; network: PaymentNetwork; requirements: PaymentRequirements; payload: PaymentPayload; payer: string }
-  | { ok: false; status: 402 | 502; reason: string };
+  | { ok: false; status: 402 | 502 | 503; reason: string; settle?: SettleResponse; error?: unknown };
 
 const PROBLEM_TYPE = 'https://paymentauth.org/problems/verification-failed';
 
@@ -50,6 +61,16 @@ const PROBLEM_TYPE = 'https://paymentauth.org/problems/verification-failed';
  */
 export class MppPayments {
   private hmacKey?: Promise<CryptoKey>;
+  /**
+   * Credentials whose settle came back pending or unknown (`settle: 'before'`), keyed by network,
+   * payer, nonce and signature, until the authorization's `validBefore` (epoch ms). The seller told
+   * the buyer to present the same credential again; once the settlement transaction mines, the
+   * facilitator's `/verify` refuses the used nonce, so a re-presentation of one of these skips
+   * `/verify` (every local check still runs) and goes to `/settle`, which answers for the same
+   * payment. In memory, per instance: behind several instances, a re-presentation that reaches
+   * another one is verified as usual (shared storage is planned, ENG-2784).
+   */
+  private readonly unsettled = new Map<string, number>();
 
   constructor(
     private readonly host: MppHost,
@@ -58,6 +79,31 @@ export class MppPayments {
     if (typeof options.secretKey !== 'string' || options.secretKey.length < 32) {
       throw new Error('radius-sdk: mpp.secretKey must be at least 32 characters of random data (e.g. `openssl rand -base64 32`)');
     }
+  }
+
+  private static unsettledKey(network: PaymentNetwork, from: unknown, nonce: unknown, signature: unknown): string {
+    return [network.network, String(from), String(nonce), String(signature)].join('|').toLowerCase();
+  }
+
+  /** Whether a credential's settlement was left pending or unknown on this instance and can still settle. */
+  private isUnsettled(key: string): boolean {
+    const until = this.unsettled.get(key);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    this.unsettled.delete(key);
+    return false;
+  }
+
+  private rememberUnsettled(key: string, validBefore: unknown): void {
+    const until = Number(validBefore) * 1000;
+    if (!Number.isFinite(until) || until <= Date.now()) return;
+    this.unsettled.delete(key); // re-insert: Map order is the eviction order
+    if (this.unsettled.size >= MAX_UNSETTLED) {
+      const now = Date.now();
+      for (const [k, t] of this.unsettled) if (t <= now) this.unsettled.delete(k);
+      while (this.unsettled.size >= MAX_UNSETTLED) this.unsettled.delete(this.unsettled.keys().next().value!);
+    }
+    this.unsettled.set(key, until);
   }
 
   /** The HMAC key for challenge ids, imported once (lazily: no I/O or crypto at construction). */
@@ -125,7 +171,8 @@ export class MppPayments {
   /**
    * Check an `Authorization: Payment` credential against the route's current x402 offers (from its
    * unpaid 402): HMAC id, realm, expiry, method, the exact amount / asset / recipient / network,
-   * the authorization's nonce binding and validity window, then the facilitator's `/verify`.
+   * the authorization's nonce binding and validity window, then the facilitator's `/verify`
+   * (skipped for a credential whose settlement this instance left pending or unknown).
    */
   async verify(request: Request, x402Challenge: Response): Promise<MppVerification> {
     let credential: ReturnType<typeof parseMppCredential>;
@@ -181,6 +228,9 @@ export class MppPayments {
         signature: p.signature,
       },
     };
+    // Presented again after a pending or unknown settle: `/verify` would refuse it once the transaction
+    // mined, so go straight to `/settle`, which answers for this same payment.
+    if (this.isUnsettled(MppPayments.unsettledKey(network, p.from, p.nonce, p.signature))) return { ok: true, network, requirements, payload, payer: p.from };
     try {
       const verified = await this.host.facilitatorFor(network).verify(payload, requirements);
       if (!verified.isValid) return fail(verified.invalidMessage ?? verified.invalidReason ?? 'facilitator rejected the authorization');
@@ -190,12 +240,27 @@ export class MppPayments {
     return { ok: true, network, requirements, payload, payer: p.from };
   }
 
-  /** Settle a verified credential; the receipt on success. */
+  /** Settle a verified credential; the receipt on success. Keeps a pending or unknown result for a re-presentation (`settle: 'before'`). */
   async settle(v: Extract<MppVerification, { ok: true }>): Promise<{ ok: true; receipt: PaymentReceipt } | Extract<MppVerification, { ok: false }>> {
+    const result = await this.settleOnce(v);
+    const auth = v.payload.payload as { authorization?: { from?: unknown; nonce?: unknown; validBefore?: unknown }; signature?: unknown };
+    const key = MppPayments.unsettledKey(v.network, auth.authorization?.from, auth.authorization?.nonce, auth.signature);
+    if (this.host.settleMode !== 'after' && !result.ok && MppPayments.isUnsettledFailure(result)) this.rememberUnsettled(key, auth.authorization?.validBefore);
+    else this.unsettled.delete(key);
+    return result;
+  }
+
+  /** A failed settle that is pending (503) or has no facilitator answer (502 with the settle error). */
+  static isUnsettledFailure(f: Extract<MppVerification, { ok: false }>): boolean {
+    return f.status === 503 || (f.status === 502 && (f.settle !== undefined || f.error instanceof SettlementUnknownError));
+  }
+
+  private async settleOnce(v: Extract<MppVerification, { ok: true }>): Promise<{ ok: true; receipt: PaymentReceipt } | Extract<MppVerification, { ok: false }>> {
     try {
       const settled = await this.host.facilitatorFor(v.network).settle(v.payload, v.requirements);
       if (!settled.success || !settled.transaction) {
-        return { ok: false, status: 402, reason: settled.errorMessage ?? settled.errorReason ?? 'settlement failed' };
+        const reason = settled.errorMessage ?? settled.errorReason ?? 'settlement failed';
+        return { ok: false, status: this.failureStatus(settled), reason, settle: settled };
       }
       return {
         ok: true,
@@ -210,8 +275,18 @@ export class MppPayments {
         },
       };
     } catch (e) {
-      return facilitatorFailure(e);
+      if (e instanceof SettleError) {
+        const settle: SettleResponse = { success: false, errorReason: e.errorReason, errorMessage: e.errorMessage, transaction: e.transaction ?? '', network: e.network ?? v.network.network, payer: e.payer };
+        return { ok: false, status: this.failureStatus(settle), reason: e.message, settle };
+      }
+      return { ...facilitatorFailure(e), error: e };
     }
+  }
+
+  /** 503 for a pending settlement, 502 for an unknown one, else 402. */
+  private failureStatus(settle: SettleResponse): 402 | 502 | 503 {
+    const status = this.host.classifySettlement(settle);
+    return status === 'pending' ? 503 : status === 'unknown' ? 502 : 402;
   }
 
   /** `Payment-Receipt` header value for a settled payment. */

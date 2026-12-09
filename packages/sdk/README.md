@@ -162,6 +162,19 @@ What you get, on the wire, with no Radius-specific client knowledge required:
   delivery: in the default flow it fires before the handler, and errors it throws are logged, not
   surfaced. Keep the receipt and the delivery outcome separately, and reconcile a paid 5xx (or an
   uncertain 502) against the transaction before the buyer pays again.
+- Pending and unknown settlement are not rejections. A facilitator answer of
+  `errorReason: 'settlement_pending'` gets `503` with `Retry-After` and the facilitator's
+  `PAYMENT-RESPONSE` (the broadcast transaction); a settle call with no facilitator answer gets
+  `502` with `settlement: 'unknown'`. That is `settle: 'before'`, where the handler has not run and
+  the buyer presents the same payment again. With `settle: 'after'` the handler has run and
+  `/verify` would refuse the payment once it settles, so both deliver the handler's response with
+  a `PAYMENT-RESPONSE` of `success: false` (`settlement_pending` or `settlement_unknown`); reconcile
+  them from `onSettlement`. Only rejections and failures are `402`. MPP gets the same answers, with
+  that `PAYMENT-RESPONSE` in place of a `Payment-Receipt` (which only reports success); with
+  `settle: 'before'` the handler remembers (in memory, per instance) MPP credentials it left pending
+  or unknown and skips `/verify` when they are presented again. x402 never calls `/verify` there. `onSettlement(outcome, context)` reports every attempt (`settled`, `pending`, `unknown`,
+  `rejected`, `failed`) with the signed payment; `classifySettlement` replaces the rule that
+  recognises a pending answer.
 - `eip2612GasSponsoring` is declared only when the 402 carries a Permit2 offer and that offer's
   facilitator lists it in `/supported` (`gasSponsoring: true | false` overrides the facilitator
   check), so clients never send a permit nobody will honour.
@@ -276,6 +289,18 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   also requires the token's `AuthorizationUsed` event for the signed nonce (`receipt.authorization`),
   so an earlier identical payment cannot stand in for this one (`authorization_not_used`); Permit2
   has no such event, so there a matching transfer is all it checks.
+- Pending and unknown outcomes: `payFetch.pay(url)` resolves with a typed outcome (`settled`,
+  `pending`, `unknown`, `rejected`, `failed`, or `not_required`) instead of throwing once a payment
+  was signed. A `pending` or `unknown` one carries `outcome.pending`, and
+  `payFetch.resume(outcome.pending, { maxAttempts, signal })` presents the **same** signed payment
+  again with backoff until it settles (delivering the original purchase), fails or is rejected. It
+  never signs a new payment; aborting stops the wait, not the payment. When the seller delivered
+  with an unsettled receipt (`settle: 'after'`), the outcome has `delivered: true` and
+  `pending.replayable: false`, and `resume` only checks the chain. `failed` means the named
+  transaction reverted with the authorization unused, or the authorization expired unused; a
+  transaction that does not match the payment leaves it `unknown`. Plain `payFetch` keeps its
+  behaviour; `onPaymentPending` hands its callers the same record. The record holds a signed
+  authorization that anyone can settle until it expires: keep it like a secret and never log it.
 - Redirects: `fetch` follows them before the 402 (its limit of 20) and the request is paid at the final URL
   (`response.url`), with the price cap and `onPaymentRequired` applied to that offer. For GET and HEAD that
   is all there is to it. POST and other methods are where x402 clients diverge (`@x402/fetch` and

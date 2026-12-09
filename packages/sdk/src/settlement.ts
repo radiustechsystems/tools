@@ -182,9 +182,12 @@ export interface PaymentReconciliation {
  * (`upto`). A successful `upto` receipt that omitted the charge is resolved here: `confirmed` is the
  * amount the chain shows.
  *
- * A receipt that reports a failed settlement but names a well-formed transaction is checked on
- * chain all the same: a facilitator that timed out may report failure while its transaction lands.
- * Only a failed receipt with no transaction gives `unresolved` / `receipt_failed`.
+ * A failure receipt that names a transaction (a pending settlement, or a failure reported after the
+ * transaction was broadcast) is checked the same way, as a claim to pay the offer: `confirmed` means
+ * the payment settled despite the report, `reverted` that it definitively did not, `unresolved` that
+ * the chain does not show it yet. For `exact`, `reported` is then the price; for `upto`, unset.
+ * Only a failed receipt with no well-formed transaction gives `unresolved` / `receipt_failed`. A failed
+ * receipt need not name a network: its transaction is read on the offer's network.
  *
  * Tying the transaction to this payment: when the authorization is known (`options.authorization`,
  * or `receipt.authorization` from `createRadiusFetch`) and is EIP-3009, the transaction must emit the
@@ -200,17 +203,26 @@ export interface PaymentReconciliation {
 export async function reconcilePayment(receipt: PaymentReceipt, offer: ReconcileOffer, options: ReconcileOptions = {}): Promise<PaymentReconciliation> {
   const authorized = BigInt(offer.amount);
   const reportedRaw = receipt.charge ? receipt.charge.reported : receipt.amount;
+  // A failure receipt that names a transaction (a pending settlement, or a failure the facilitator
+  // reports after broadcasting) is checked on chain like a success: the chain, not the report, decides.
+  const tx = receipt.transaction;
+  const wellFormed = !!tx && /^0x[0-9a-fA-F]{64}$/.test(tx);
+  const claimsTransaction = receipt.success || wellFormed;
   const reported =
-    offer.scheme === 'exact' && receipt.success ? authorized : reportedRaw !== undefined && /^[0-9]+$/.test(reportedRaw) ? BigInt(reportedRaw) : undefined;
+    offer.scheme === 'exact' && claimsTransaction
+      ? authorized
+      : receipt.success && reportedRaw !== undefined && /^[0-9]+$/.test(reportedRaw)
+        ? BigInt(reportedRaw)
+        : undefined;
   const base = { authorized, reported };
   const unresolved = (reason: ReconciliationReason, message: string, transaction?: `0x${string}`): PaymentReconciliation => ({ ...base, status: 'unresolved', reason, message, transaction });
 
-  const tx = receipt.transaction;
-  const wellFormed = !!tx && /^0x[0-9a-fA-F]{64}$/.test(tx);
-  if (!receipt.success && !wellFormed) {
+  if (!claimsTransaction) {
     return { ...base, reported: undefined, status: 'unresolved', reason: 'receipt_failed', message: 'The receipt reports a failed settlement and names no transaction to check' };
   }
-  if (receipt.network !== offer.network.network && !offer.network.v1Names.includes(receipt.network)) {
+  // A failed receipt often names no network (the facilitator reports the error, not the settlement), and
+  // its transaction is read on the offer's network either way, so only a successful receipt must name it.
+  if (receipt.success && receipt.network !== offer.network.network && !offer.network.v1Names.includes(receipt.network)) {
     return { ...base, status: 'mismatch', reason: 'network_mismatch', message: `The receipt names ${JSON.stringify(receipt.network)}, but the offer is on ${offer.network.network}` };
   }
   if (!tx) {
@@ -247,6 +259,16 @@ export async function reconcilePayment(receipt: PaymentReceipt, offer: Reconcile
   const ofToken = (t: { token: Address }) => t.token.toLowerCase() === token;
   const confirmed = all.filter((t) => ofToken(t) && fromPayer(t) && toPayTo(t)).reduce((sum, t) => sum + t.amount, 0n);
 
+  if (confirmed === 0n && !(offer.scheme === 'upto' && reported === 0n)) {
+    // What moved (or did not) is the clearer reason when the payer paid nothing; the authorization
+    // check below only distinguishes this payment from another one that did pay.
+    const mismatch = (reason: ReconciliationReason, message: string): PaymentReconciliation => ({ ...found, status: 'mismatch', reason, confirmed, message });
+    if (all.some((t) => !ofToken(t) && fromPayer(t) && toPayTo(t))) return mismatch('asset_mismatch', `Transaction ${hash} pays ${offer.payTo} in another token than ${offer.asset ?? offer.network.asset.address}`);
+    if (all.some((t) => ofToken(t) && fromPayer(t) && !toPayTo(t))) return mismatch('recipient_mismatch', `Transaction ${hash} moves the payer's tokens to another address than ${offer.payTo}`);
+    if (all.some((t) => ofToken(t) && !fromPayer(t) && toPayTo(t))) return mismatch('payer_mismatch', `Transaction ${hash} pays ${offer.payTo} from another address than the payer`);
+    return mismatch('no_transfer', `Transaction ${hash} moves no ${offer.network.asset.symbol} from the payer to ${offer.payTo}`);
+  }
+
   const authorization = options.authorization ?? receipt.authorization;
   if (authorization?.kind === 'eip3009' && !usesAuthorization(chainReceipt, token, { ...authorization, from: authorization.from ?? payer })) {
     return {
@@ -256,14 +278,6 @@ export async function reconcilePayment(receipt: PaymentReceipt, offer: Reconcile
       confirmed,
       message: `Transaction ${hash} does not use this payment's authorization (nonce ${authorization.nonce}); it may settle another payment`,
     };
-  }
-
-  if (confirmed === 0n && !(offer.scheme === 'upto' && reported === 0n)) {
-    const mismatch = (reason: ReconciliationReason, message: string): PaymentReconciliation => ({ ...found, status: 'mismatch', reason, confirmed, message });
-    if (all.some((t) => !ofToken(t) && fromPayer(t) && toPayTo(t))) return mismatch('asset_mismatch', `Transaction ${hash} pays ${offer.payTo} in another token than ${offer.asset ?? offer.network.asset.address}`);
-    if (all.some((t) => ofToken(t) && fromPayer(t) && !toPayTo(t))) return mismatch('recipient_mismatch', `Transaction ${hash} moves the payer's tokens to another address than ${offer.payTo}`);
-    if (all.some((t) => ofToken(t) && !fromPayer(t) && toPayTo(t))) return mismatch('payer_mismatch', `Transaction ${hash} pays ${offer.payTo} from another address than the payer`);
-    return mismatch('no_transfer', `Transaction ${hash} moves no ${offer.network.asset.symbol} from the payer to ${offer.payTo}`);
   }
   const done = { ...found, confirmed };
   if (offer.scheme === 'exact' && confirmed !== authorized) {

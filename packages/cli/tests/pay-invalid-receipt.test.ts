@@ -24,7 +24,7 @@ function invalidReceipt(): RadiusPaymentError {
   return new RadiusPaymentError('invalid_receipt', 'Invalid exact payment response: the receipt names eip155:84532', details);
 }
 
-const ctx = (json: boolean): ErrorContext => ({ refusal: undefined, offer, networks: [NETWORK], payer: PAYER, challengeBody: new Uint8Array(), json });
+const ctx = (json: boolean, include = false): ErrorContext => ({ refusal: undefined, offer, networks: [NETWORK], payer: PAYER, challengeBody: new Uint8Array(), json, include });
 
 function capture() {
   const out: string[] = [];
@@ -43,6 +43,16 @@ describe('wallet pay: invalid_receipt', () => {
     expect(await reportPaymentError(invalidReceipt(), ctx(false))).toBe(1);
     expect(err.join('')).toMatch(/may have settled.*network_mismatch/);
     expect(err.join('')).toContain(`transaction ${TX}`);
+    expect(out.join('')).toBe('{"secret":"paid content"}');
+  });
+
+  it('prints the status and headers of the paid response with --include', async () => {
+    const { out, err } = capture();
+    expect(await reportPaymentError(invalidReceipt(), ctx(false, true))).toBe(1);
+    const stderr = err.join('');
+    expect(stderr).toContain('HTTP 200\n');
+    expect(stderr).toContain('content-type: application/json\n');
+    expect(stderr).toMatch(/may have settled.*network_mismatch/);
     expect(out.join('')).toBe('{"secret":"paid content"}');
   });
 
