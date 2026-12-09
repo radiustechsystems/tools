@@ -49,8 +49,8 @@ Check if the facilitator is running.
 
 Returns what payment kinds and extensions the facilitator supports.
 
-**Response (Radius mainnet facilitator):**
-```json
+**Response (Radius mainnet facilitator, shortened):**
+```jsonc
 {
   "kinds": [
     {
@@ -75,9 +75,13 @@ Returns what payment kinds and extensions the facilitator supports.
     }
   ],
   "extensions": ["eip2612GasSponsoring"],
-  "signers": {}
+  "signers": {
+    "eip155:723487": ["0x010aD01F0D6016e8e084b25fAc5ae909344644f5", "…"]
+  }
 }
 ```
+
+The response above is shortened. Each kind also has a top-level `asset` (the token address), and the mainnet facilitator lists kinds for Base (`eip155:8453`) and Tempo (`eip155:4217`) as well as Radius, plus `upto` kinds whose `extra` carries `facilitatorAddress`. `signers` maps each network to the facilitator's settlement wallet pool, the addresses that send settlement transactions; it changes over time, so read it live. To count settled payments, see "Track settlements" in https://docs.radiustech.xyz/reference/facilitator-api.md.
 
 The Radius facilitators list one `exact` kind per transfer method, `eip3009` first, then `permit2`, and a seller offers the first. An `eip3009` payment needs no approval; the `eip2612GasSponsoring` extension applies to `permit2` offers only. The facilitator picks the method from the payload shape: `authorization` is EIP-3009, `permit2Authorization` is Permit2. Use this endpoint to verify a facilitator supports your target network and transfer method before integrating.
 

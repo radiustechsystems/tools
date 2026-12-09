@@ -48,6 +48,8 @@ export const TESTNET_CAIP2 = 'eip155:72344';
 
 // x402 contracts (canonical, same address on all EVM chains via CREATE2)
 export const X402_PERMIT2_PROXY = '0x402085c248EeA27D92E8b30b2C58ed07f9E20001';
+// Canonical x402UptoPermit2Proxy, the Permit2 spender for `upto` payments
+export const X402_UPTO_PERMIT2_PROXY = '0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002';
 
 // Fees & performance — values updated at build-time by scripts/fetch-transaction-cost.ts
 // @tx-cost-start
