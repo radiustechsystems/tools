@@ -146,7 +146,7 @@ Always keep these in mind when writing code for Radius:
 | Feature | Ethereum | Radius |
 |---------|----------|--------|
 | Fee model | Market-based ETH gas bids | Fixed ~0.0001 USD via Turnstile |
-| Settlement | ~12 minutes (12+ confirmations) | Sub-second finality (~200-500ms typical) |
+| Settlement | ~12 minutes (12+ confirmations) | Sub-second finality: under 55 ms at 11M TPS in the [October 2026 benchmark](https://www.radiustech.xyz/blog/11m-transactions-per-second-breaking-the-money-movement-bottleneck) |
 | Failed txs | Charge gas even if reverted | Charge only on success |
 | Required token | Must hold ETH for gas | Stablecoins only (USD) |
 | Reorgs | Possible | Impossible |
