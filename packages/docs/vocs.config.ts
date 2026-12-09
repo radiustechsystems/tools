@@ -134,6 +134,7 @@ const REFERENCE_SIDEBAR: SidebarItem[] = [
       { text: 'radius-sdk', link: '/reference/radius-sdk' },
       { text: 'radius-cli', link: '/reference/radius-cli' },
       { text: 'x402 facilitator API', link: '/reference/facilitator-api' },
+      { text: 'Faucet API', link: '/reference/faucet-api' },
     ],
   },
   {
