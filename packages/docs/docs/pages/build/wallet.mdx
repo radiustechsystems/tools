@@ -66,15 +66,18 @@ RADIUS_HOME=.radius RADIUS_NETWORK=testnet \
   radius-cli wallet balance --json
 ```
 
-:::note[Testnet only]
-The agentic faucet workflow targets Radius Testnet. For mainnet, use the [Dashboard](https://network.radiustech.xyz) to claim {STABLECOIN}, or [bridge stablecoins](/build/bridge) from Ethereum or Base.
+Without an agent, run `radius-cli wallet faucet`, or call the [Faucet API](/reference/faucet-api) over HTTP.
+
+:::note[Mainnet]
+The skill targets Radius Testnet. On mainnet the faucet sends 0.01 {STABLECOIN} per address per day (`radius-cli --network mainnet wallet faucet`). To fund a mainnet wallet with more, [bridge {STABLECOIN} or USDC from Base](/build/bridge).
 :::
 
 ## What's next
 
 - [Send your first transaction](/build/claim-and-transact) — Use the dashboard or viem to send {STABLECOIN}
 - [radius-cli](/reference/radius-cli) — Common local wallet, signing, balance, transaction, and x402 commands
-- [Bridge stablecoins](/build/bridge) — Move USDC or {STABLECOIN} from Ethereum or Base
+- [Faucet API](/reference/faucet-api) — Faucet endpoints, limits, and errors for both networks
+- [Bridge stablecoins](/build/bridge) — Move USDC or {STABLECOIN} from Base to Radius mainnet
 - [Build with LLMs](/build/coding-assistants) — Use LLM-assisted workflows and the Radius Dev Skill
 - [Network and RPC](/reference/network) — Full network reference for both testnet and mainnet
 - [Fees](/reference/fees) — How stablecoin gas fees and the Turnstile work
