@@ -508,7 +508,12 @@ Use this section if you index x402 payments, for example for an explorer, a dire
 
 1. Read `GET /supported` for the networks, tokens and settlement addresses. Refresh `signers` regularly: the pool changes.
 2. On each network, find transactions sent by an address in `signers` for that network.
-3. In those transactions, count the `Transfer` events of the tokens below. An `eip3009` payment is a `transferWithAuthorization` call on the token. An `exact` Permit2 payment goes through the canonical `x402ExactPermit2Proxy` at <code>{X402_PERMIT2_PROXY}</code>, and an `upto` payment through the canonical `x402UptoPermit2Proxy` at <code>{X402_UPTO_PERMIT2_PROXY}</code>. All of them emit the token's `Transfer` to the seller's `payTo` address.
+3. In those transactions, count only the `Transfer` events of the tokens below whose `to` is the seller's `payTo` address. Read `payTo` from the settlement call: the `to` argument of `transferWithAuthorization` for an `eip3009` payment, or the witness's `to` for a Permit2 payment. An `exact` Permit2 payment goes through the canonical `x402ExactPermit2Proxy` at <code>{X402_PERMIT2_PROXY}</code>, and an `upto` payment through the canonical `x402UptoPermit2Proxy` at <code>{X402_UPTO_PERMIT2_PROXY}</code>.
+
+A settlement transaction can emit other `Transfer` events of the same token. Don't count them:
+
+- **Gas fees.** On Tempo the signer pays gas in a fee token, often OUSD, so the transaction also emits a `Transfer` from the signer to Tempo's FeeManager. Skip any `Transfer` sent from a `signers` address.
+- **Held payments.** A Tempo payment that the recipient's receive policy holds still emits a `Transfer`, to the ReceivePolicyGuard (`0xb10c000000000000000000000000000000000000`), while `/settle` answers `success: false`. It never reached the seller. See [Held payments](#held-payments).
 
 Tokens the mainnet facilitator settles:
 
