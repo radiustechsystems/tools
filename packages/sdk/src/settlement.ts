@@ -1,7 +1,7 @@
 import { createPublicClient, http, parseAbiItem, parseEventLogs, type PublicClient, type TransactionReceipt } from 'viem';
 import { explorerTxUrl, type Address, type PaymentNetwork } from './networks.js';
 import { formatAmount } from './amounts.js';
-import type { PaymentReceipt } from './receipt.js';
+import type { PaymentAuthorization, PaymentReceipt } from './receipt.js';
 
 export interface SettlementTransfer {
   from: Address;
@@ -24,6 +24,8 @@ export interface Settlement {
 }
 
 const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
+/** EIP-3009: emitted by the token when `transferWithAuthorization` consumes a nonce. */
+const AUTHORIZATION_USED = parseAbiItem('event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)');
 
 const NOT_FOUND = /not (be )?found|could not be found/i;
 
@@ -38,6 +40,19 @@ async function readReceipt(pc: PublicClient, txHash: `0x${string}`): Promise<Tra
     if (e instanceof Error && NOT_FOUND.test(e.message)) return undefined;
     throw e;
   }
+}
+
+/** Whether the token `token` emitted `AuthorizationUsed` for this nonce (and authorizer, when known) in the transaction. */
+function usesAuthorization(receipt: TransactionReceipt, token: string, authorization: PaymentAuthorization): boolean {
+  const nonce = authorization.nonce.toLowerCase();
+  const from = authorization.from?.toLowerCase();
+  return parseEventLogs({ abi: [AUTHORIZATION_USED], logs: receipt.logs, eventName: 'AuthorizationUsed', strict: false }).some(
+    (l) =>
+      l.address.toLowerCase() === token &&
+      typeof l.args.nonce === 'string' &&
+      l.args.nonce.toLowerCase() === nonce &&
+      (!from || (typeof l.args.authorizer === 'string' && l.args.authorizer.toLowerCase() === from)),
+  );
 }
 
 /** Every ERC-20 `Transfer` in a transaction receipt, with the token that emitted it. */
@@ -83,12 +98,15 @@ export async function getSettlement(network: PaymentNetwork, txHash: `0x${string
  * outcomes); treat a value you do not recognise as not confirmed.
  *
  * - `confirmed`: the chain shows the expected token moving from the payer to the recipient, for an
- *   amount the offer allows (and equal to the reported charge, when one was reported).
+ *   amount the offer allows (and equal to the reported charge, when one was reported). For an
+ *   EIP-3009 payment whose authorization is known, the transaction also consumed that authorization's
+ *   nonce. For Permit2 nothing on chain ties the transaction to the authorization (see `reconcilePayment`).
  * - `no_charge`: the receipt reports a zero `upto` charge with no transaction; nothing to check on chain.
  * - `mismatch`: the evidence contradicts the offer or the receipt (`reason` says which part).
  * - `reverted`: the settlement transaction reverted; nothing was charged by it.
  * - `unresolved`: the evidence is not available (no transaction named, the node does not know the
- *   transaction yet, or the node could not be read). Not proof of failure: check again later.
+ *   transaction yet, or the node could not be read). Not proof of failure: check again later, except
+ *   for `receipt_failed` (a failed receipt that names no transaction), which a later check cannot change.
  */
 export type ReconciliationStatus = 'confirmed' | 'no_charge' | 'mismatch' | 'reverted' | 'unresolved';
 
@@ -105,7 +123,8 @@ export type ReconciliationReason =
   | 'recipient_mismatch'
   | 'no_transfer'
   | 'amount_mismatch'
-  | 'amount_above_maximum';
+  | 'amount_above_maximum'
+  | 'authorization_not_used';
 
 /** What `reconcilePayment` checks the chain against: the selected offer (a `PaymentOffer` fits). */
 export interface ReconcileOffer {
@@ -123,6 +142,12 @@ export interface ReconcileOptions {
   payer?: Address;
   /** Client for the offer's network (one is created from `network.rpcUrl` otherwise). */
   client?: PublicClient;
+  /**
+   * The authorization the payment signed. Defaults to `receipt.authorization` (set by
+   * `createRadiusFetch`). For EIP-3009 the transaction must then emit `AuthorizationUsed` for its
+   * nonce, or the result is `mismatch` / `authorization_not_used`. Ignored for Permit2.
+   */
+  authorization?: PaymentAuthorization;
 }
 
 /**
@@ -157,6 +182,18 @@ export interface PaymentReconciliation {
  * (`upto`). A successful `upto` receipt that omitted the charge is resolved here: `confirmed` is the
  * amount the chain shows.
  *
+ * A receipt that reports a failed settlement but names a well-formed transaction is checked on
+ * chain all the same: a facilitator that timed out may report failure while its transaction lands.
+ * Only a failed receipt with no transaction gives `unresolved` / `receipt_failed`.
+ *
+ * Tying the transaction to this payment: when the authorization is known (`options.authorization`,
+ * or `receipt.authorization` from `createRadiusFetch`) and is EIP-3009, the transaction must emit the
+ * token's `AuthorizationUsed(authorizer, nonce)` for it; otherwise the result is `mismatch` /
+ * `authorization_not_used`, so a seller cannot cite an earlier identical payment. Permit2 emits no
+ * such event, so for a Permit2 payment (or an unknown authorization) `confirmed` means a matching
+ * transfer, not that this authorization was spent: check the nonce with `isPermit2NonceUsed` if that
+ * matters.
+ *
  * Never throws for missing evidence: a receipt without a transaction, a transaction the node does
  * not know yet, or an RPC failure yields `unresolved`, which is not proof that the payment failed.
  */
@@ -168,20 +205,21 @@ export async function reconcilePayment(receipt: PaymentReceipt, offer: Reconcile
   const base = { authorized, reported };
   const unresolved = (reason: ReconciliationReason, message: string, transaction?: `0x${string}`): PaymentReconciliation => ({ ...base, status: 'unresolved', reason, message, transaction });
 
-  if (!receipt.success) {
-    return { ...base, reported: undefined, status: 'unresolved', reason: 'receipt_failed', message: 'The receipt reports a failed settlement; there is no settlement to confirm' };
+  const tx = receipt.transaction;
+  const wellFormed = !!tx && /^0x[0-9a-fA-F]{64}$/.test(tx);
+  if (!receipt.success && !wellFormed) {
+    return { ...base, reported: undefined, status: 'unresolved', reason: 'receipt_failed', message: 'The receipt reports a failed settlement and names no transaction to check' };
   }
   if (receipt.network !== offer.network.network && !offer.network.v1Names.includes(receipt.network)) {
     return { ...base, status: 'mismatch', reason: 'network_mismatch', message: `The receipt names ${JSON.stringify(receipt.network)}, but the offer is on ${offer.network.network}` };
   }
-  const tx = receipt.transaction;
   if (!tx) {
     if (offer.scheme === 'upto' && reported === 0n) {
       return { ...base, status: 'no_charge', confirmed: 0n, message: 'The receipt reports a zero charge; no settlement transaction was expected' };
     }
     return unresolved('no_transaction', 'The receipt names no settlement transaction');
   }
-  if (!/^0x[0-9a-fA-F]{64}$/.test(tx)) {
+  if (!wellFormed) {
     return { ...base, status: 'mismatch', reason: 'malformed_transaction', message: `The receipt's transaction ${JSON.stringify(tx)} is not a transaction hash` };
   }
   const hash = tx as `0x${string}`;
@@ -208,6 +246,17 @@ export async function reconcilePayment(receipt: PaymentReceipt, offer: Reconcile
   const toPayTo = (t: { to: Address }) => t.to.toLowerCase() === payTo;
   const ofToken = (t: { token: Address }) => t.token.toLowerCase() === token;
   const confirmed = all.filter((t) => ofToken(t) && fromPayer(t) && toPayTo(t)).reduce((sum, t) => sum + t.amount, 0n);
+
+  const authorization = options.authorization ?? receipt.authorization;
+  if (authorization?.kind === 'eip3009' && !usesAuthorization(chainReceipt, token, { ...authorization, from: authorization.from ?? payer })) {
+    return {
+      ...found,
+      status: 'mismatch',
+      reason: 'authorization_not_used',
+      confirmed,
+      message: `Transaction ${hash} does not use this payment's authorization (nonce ${authorization.nonce}); it may settle another payment`,
+    };
+  }
 
   if (confirmed === 0n && !(offer.scheme === 'upto' && reported === 0n)) {
     const mismatch = (reason: ReconciliationReason, message: string): PaymentReconciliation => ({ ...found, status: 'mismatch', reason, confirmed, message });

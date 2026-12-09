@@ -9,7 +9,7 @@ import { toTokenAtomic, type TokenAmount, type TxResult } from '../erc20.js';
 import { RadiusPaymentError } from '../errors.js';
 import { describeSupportedSchemes } from '../schemes.js';
 import { PERMIT2_ADDRESS, explorerTxUrl, isNetworkId, overridesOf, resolveNetwork, type Address, type NetworkInput, type NetworkName, type NetworkOverrides, type PaymentNetwork } from '../networks.js';
-import { decodeMppReceipt, decodePaymentReceipt, validatePaymentReceipt, type InvalidReceiptDetails, type PaymentReceipt } from '../receipt.js';
+import { decodeMppReceipt, decodePaymentReceipt, validatePaymentReceipt, type InvalidReceiptDetails, type PaymentAuthorization, type PaymentReceipt } from '../receipt.js';
 import { MPP_INTENT, MPP_METHOD, MPP_RECEIPT_HEADER, mppChallengeNonce, mppSource, parseMppChallenges, serializeMppCredential, type MppChallenge } from '../mpp.js';
 import { getSettlement, reconcilePayment, type PaymentReconciliation, type ReconcileOffer, type ReconcileOptions, type Settlement } from '../settlement.js';
 
@@ -297,6 +297,14 @@ function exactV1Scheme(exact: ExactEvmScheme, network: PaymentNetwork): SchemeNe
       return { x402Version, scheme: v1.scheme, network: v1.network, payload: result.payload } as PaymentPayloadResult;
     },
   };
+}
+
+/** The authorization inside an x402 payload (`exact` EIP-3009 or Permit2, `upto` Permit2), if its shape is known. */
+function authorizationOf(payload: unknown): PaymentAuthorization | undefined {
+  const p = (payload ?? {}) as { authorization?: Record<string, unknown>; permit2Authorization?: Record<string, unknown> };
+  const a = p.authorization ?? p.permit2Authorization;
+  if (!a || typeof a.from !== 'string' || a.nonce === undefined) return undefined;
+  return { kind: p.authorization ? 'eip3009' : 'permit2', from: a.from, nonce: String(a.nonce) };
 }
 
 /**
@@ -713,7 +721,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
    * nonce bound to the challenge (keccak256 of `[id, realm]`), valid until the challenge expires
    * (capped like x402's signing window).
    */
-  const mppCredential = async (offer: MppOffer): Promise<[string, string]> => {
+  const mppCredential = async (offer: MppOffer): Promise<[string, string, PaymentAuthorization]> => {
     const c = offer.challenge;
     const { asset, chainId } = offer.network;
     const now = Math.floor(Date.now() / 1000);
@@ -730,7 +738,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       message: { from, to, value: BigInt(offer.amount), validAfter: 0n, validBefore: BigInt(validBefore), nonce },
     } as Parameters<ClientEvmSigner['signTypedData']>[0]);
     const payload = { type: 'authorization' as const, from, to, value: offer.amount, validAfter: '0', validBefore: String(validBefore), nonce, signature };
-    return ['Authorization', serializeMppCredential(c, payload, mppSource(chainId, from))];
+    return ['Authorization', serializeMppCredential(c, payload, mppSource(chainId, from)), { kind: 'eip3009', from, nonce }];
   };
 
   /**
@@ -869,6 +877,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
     }
 
     const unpaid = new Headers(retry.headers); // what a redirect after payment may carry on: no payment headers
+    let authorization: PaymentAuthorization | undefined;
     if (offer.protocol === 'x402') {
       const withheld = await ensureAllowance(offer, x402!.extensions as Record<string, unknown> | undefined);
       // Narrow the challenge to the chosen offer so the upstream selector cannot pick another, and
@@ -880,9 +889,11 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       // a subset of ours), so echo it untouched rather than the filled-in signing copy.
       if (payload.x402Version === 2) payload.accepted = offer.requirements as PaymentRequirements;
       for (const [k, v] of Object.entries(httpClient.encodePaymentSignatureHeader(payload))) retry.headers.set(k, v);
+      authorization = authorizationOf(payload.payload);
     } else {
-      const [name, value] = await mppCredential(offer);
+      const [name, value, signed] = await mppCredential(offer);
       retry.headers.set(name, value);
+      authorization = signed;
     }
     retry.headers.set('Access-Control-Expose-Headers', 'PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Payment-Receipt');
 
@@ -907,7 +918,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
         const v = second.headers.get(h);
         if (v) headers.set(h, v);
       }
-      return settled(second, new Response(followed.body, { status: followed.status, statusText: followed.statusText, headers }), offer);
+      return settled(second, new Response(followed.body, { status: followed.status, statusText: followed.statusText, headers }), offer, authorization);
     }
     if (second.status === 402) {
       // `details.response` is the server's answer, left unread for the caller to inspect; the reason
@@ -928,7 +939,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       const details: PaymentRejectedDetails = { response: second, error, challenge };
       throw new RadiusPaymentError('payment_rejected', `Server rejected the payment (${error ?? 'no reason given'})`, details);
     }
-    return settled(second, second, offer);
+    return settled(second, second, offer, authorization);
   };
 
   /**
@@ -936,8 +947,10 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
    * caller. After a redirect `paid` is the spent 3xx and `result` the followed response with the paid
    * content, so an `invalid_receipt` error carries `result` (unread) in `details.response`.
    */
-  const settled = async (paid: Response, result: Response, offer: PaymentOffer): Promise<Response> => {
+  const settled = async (paid: Response, result: Response, offer: PaymentOffer, authorization?: PaymentAuthorization): Promise<Response> => {
     const receipt = offer.protocol === 'x402' ? x402Receipt(paid, offer, result) : mppReceipt(paid, offer);
+    // The signed authorization goes on the receipt so `reconcilePayment` can tie the transaction to this payment.
+    if (receipt && authorization) receipt.authorization = authorization;
     if (receipt && options.onPaid) {
       try {
         await options.onPaid(receipt, offer);
@@ -1084,7 +1097,7 @@ export type {
 } from '../permit2.js';
 export { getPaymentReceipt, decodePaymentReceipt, decodeMppReceipt, parseUptoSettlementAmount, validatePaymentReceipt } from '../receipt.js';
 export type { MppChallenge } from '../mpp.js';
-export type { PaymentReceipt, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from '../receipt.js';
+export type { PaymentReceipt, PaymentAuthorization, PaymentCharge, ChargeEvidence, ReceiptExpectation, InvalidReceiptReason, InvalidReceiptDetails } from '../receipt.js';
 export { RadiusPaymentError } from '../errors.js';
 export { radiusEnv } from '../env.js';
 export type { RadiusEnvConfig } from '../env.js';

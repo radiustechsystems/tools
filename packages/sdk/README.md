@@ -272,7 +272,10 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   `receipt.asset` / `receipt.decimals` name the token. A receipt is the server's report, not proof:
   `payFetch.reconcilePayment(receipt, offer)` (or `reconcilePayment` from `radius-sdk/client`)
   checks the token, payer, recipient and amount on chain and returns `confirmed`, `no_charge`,
-  `mismatch`, `reverted`, or `unresolved` when the evidence is not available yet.
+  `mismatch`, `reverted`, or `unresolved` when the evidence is not available yet. For EIP-3009 it
+  also requires the token's `AuthorizationUsed` event for the signed nonce (`receipt.authorization`),
+  so an earlier identical payment cannot stand in for this one (`authorization_not_used`); Permit2
+  has no such event, so there a matching transfer is all it checks.
 - Redirects: `fetch` follows them before the 402 (its limit of 20) and the request is paid at the final URL
   (`response.url`), with the price cap and `onPaymentRequired` applied to that offer. For GET and HEAD that
   is all there is to it. POST and other methods are where x402 clients diverge (`@x402/fetch` and

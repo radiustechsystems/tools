@@ -294,6 +294,8 @@ Without sponsorship, pass `--approve-permit2` (or `-y`) to send a one-time unlim
 
 The response body goes to stdout. Payment confirmation and, with `--include`, status and headers go to stderr. With `--json`, stdout is one object: `{status, headers, body, bodyEncoding, payment}`. `payment.network` is the CAIP-2 network paid on and `payment.protocol` is `x402` or `mpp`.
 
+If the server answers the paid request but its receipt fails the SDK's checks against the offer (`invalid_receipt`: another network, another payer, a malformed transaction, or a wrong amount), the payment may still have settled. The CLI prints the reason and the receipt's transaction hash on stderr, prints the response body as usual, and exits `1`. With `--json`, `payment.paid` is `false`, `payment.txHash` is the receipt's transaction, and `payment.invalidReceipt` is `{reason, message}`. Check the transaction before you pay again.
+
 ## Check a paid endpoint
 
 Use `radius-cli sell check <url>` on your own paid route, locally or deployed, to see what buyers will be asked for. It requests the URL without paying (`-X` sets the method, `-H` and `-d` work as for `wallet pay`), decodes the x402 `PAYMENT-REQUIRED` challenge (or, as the SDK buyer does, an x402 challenge in the JSON body) and any MPP `WWW-Authenticate: Payment` challenge with [`radius-sdk`](/reference/radius-sdk), and checks:

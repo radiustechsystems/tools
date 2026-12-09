@@ -383,6 +383,7 @@ describe('upto@v2 settlement receipts', () => {
 
   it('adds the asset and its decimals to the receipt', async () => {
     expect((await settle({ amount: '60' })).receipt).toMatchObject({ asset: ASSET, decimals: 6 });
+    expect((await settle({ amount: '60' })).receipt.authorization).toMatchObject({ kind: 'permit2', from: SIGNER.address, nonce: expect.stringMatching(/^[0-9]+$/) });
   });
 
   it('treats a missing amount as incomplete evidence, not the authorised maximum', async () => {
@@ -441,6 +442,12 @@ describe('exact@v2 settlement receipts', () => {
     const { res } = await pay(v2(EXACT_EIP3009), { onPaid: (r) => { receipts.push(r); } }, paid(receipt));
     return { res, receipt: receipts[0] };
   }
+
+  it('records the signed EIP-3009 authorization on the receipt, for reconcilePayment', async () => {
+    const { receipt } = await settle({});
+    expect(receipt.authorization).toMatchObject({ kind: 'eip3009', from: SIGNER.address });
+    expect(receipt.authorization?.nonce).toMatch(/^0x[0-9a-f]{64}$/);
+  });
 
   it('reports the price as an implied charge', async () => {
     const { receipt } = await settle({});
