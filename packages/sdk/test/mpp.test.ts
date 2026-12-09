@@ -118,6 +118,7 @@ describe('createRadiusFetch paying MPP challenges', () => {
     let paid: PaymentReceipt | undefined;
     await buyer(s.fetch, { onPaid: (r) => void (paid = r) }).payFetch(URL_);
     expect(paid).toMatchObject({ success: true, protocol: 'mpp', transaction: TX, network: 'eip155:72344', amount: '1000', explorerUrl: `https://testnet.radiustech.xyz/tx/${TX}` });
+    expect(paid?.authorization).toMatchObject({ kind: 'eip3009', nonce: expect.stringMatching(/^0x[0-9a-f]{64}$/) });
   });
 
   it('prefers x402 when a 402 offers both, unless told otherwise', async () => {
