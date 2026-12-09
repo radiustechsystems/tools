@@ -3,6 +3,8 @@ title: x402 facilitator API
 description: Reference for the x402 facilitator endpoints used for payment verification and settlement on Radius.
 ---
 
+import { MAINNET_CAIP2, MAINNET_DASHBOARD_URL, MAINNET_RPC_URL, SBC_CONTRACT, STABLECOIN_DECIMALS, X402_PERMIT2_PROXY, X402_UPTO_PERMIT2_PROXY } from '../../constants';
+
 # x402 facilitator API [Payment verification and settlement endpoints]
 
 A facilitator is a service that verifies x402 payment signatures and settles them on-chain. This page documents the facilitator HTTP endpoints, TypeScript types, headers, status codes, and endorsed facilitators for Radius.
@@ -506,20 +508,20 @@ Use this section if you index x402 payments, for example for an explorer, a dire
 
 1. Read `GET /supported` for the networks, tokens and settlement addresses. Refresh `signers` regularly: the pool changes.
 2. On each network, find transactions sent by an address in `signers` for that network.
-3. In those transactions, count the `Transfer` events of the tokens below. An `eip3009` payment is a `transferWithAuthorization` call on the token. A `permit2` payment goes through the canonical `x402ExactPermit2Proxy` at `0x402085c248EeA27D92E8b30b2C58ed07f9E20001`. Both emit the token's `Transfer` to the seller's `payTo` address.
+3. In those transactions, count the `Transfer` events of the tokens below. An `eip3009` payment is a `transferWithAuthorization` call on the token. An `exact` Permit2 payment goes through the canonical `x402ExactPermit2Proxy` at <code>{X402_PERMIT2_PROXY}</code>, and an `upto` payment through the canonical `x402UptoPermit2Proxy` at <code>{X402_UPTO_PERMIT2_PROXY}</code>. All of them emit the token's `Transfer` to the seller's `payTo` address.
 
 Tokens the mainnet facilitator settles:
 
-| Network | CAIP-2          | Token          | Address                                      | Decimals |
-| ------- | --------------- | -------------- | -------------------------------------------- | -------- |
-| Radius  | `eip155:723487` | SBC            | `0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb` | 6        |
-| Base    | `eip155:8453`   | USDC           | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6        |
-| Base    | `eip155:8453`   | SBC            | `0xfdcC3dd6671eaB0709A4C0f3F53De9a333d80798` | 18       |
-| Tempo   | `eip155:4217`   | OpenUSD (OUSD) | `0x20c0000000000000000000006a37da5c996874be` | 6        |
+| Network | CAIP-2                       | Token          | Address                                      | Decimals              |
+| ------- | ---------------------------- | -------------- | -------------------------------------------- | --------------------- |
+| Radius  | <code>{MAINNET_CAIP2}</code> | SBC            | <code>{SBC_CONTRACT}</code>                  | {STABLECOIN_DECIMALS} |
+| Base    | `eip155:8453`                | USDC           | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | 6                     |
+| Base    | `eip155:8453`                | SBC            | `0xfdcC3dd6671eaB0709A4C0f3F53De9a333d80798` | 18                    |
+| Tempo   | `eip155:4217`                | OpenUSD (OUSD) | `0x20c0000000000000000000006a37da5c996874be` | 6                     |
 
 SBC has 18 decimals on Base but 6 on Radius, so take decimals per network, never per symbol. Radius has no USDC: payments on Radius settle in SBC. SBC, USDC and OUSD are USD stablecoins, so count 1 token (for example `1 SBC`) as 1 USD of volume.
 
-Radius Network's RPC is `https://rpc.radiustech.xyz` and its explorer is `https://network.radiustech.xyz`. See [Network and RPC](/reference/network).
+Radius Network's RPC is <code>{MAINNET_RPC_URL}</code> and its explorer is <code>{MAINNET_DASHBOARD_URL}</code>. See [Network and RPC](/reference/network).
 
 ## Note for facilitator operators
 
