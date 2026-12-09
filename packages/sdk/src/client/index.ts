@@ -208,6 +208,8 @@ export interface UnsettledPayment extends OutcomeBase {
    * is `false`): true when `response` is the purchased resource. `resume` then only checks the chain.
    */
   delivered?: boolean;
+  /** The check of a named transaction that did not settle the question (not found, or not this payment's). */
+  reconciliation?: PaymentReconciliation;
 }
 
 /** Refused before any settlement transaction; nothing moved. */
@@ -220,7 +222,12 @@ export interface RejectedPayment extends OutcomeBase {
   challenge?: PaymentRequired;
 }
 
-/** Settlement was attempted and definitively moved nothing (reverted, or the authorization expired unused). */
+/**
+ * Settlement was attempted and moved nothing: the named transaction reverted and the chain shows the
+ * authorization unused, or the authorization expired unused. A transaction that merely does not
+ * match the payment is never `failed` (the original authorization could still settle): it is
+ * `unknown` until the chain shows the authorization used or expired.
+ */
 export interface FailedPayment extends OutcomeBase {
   status: 'failed';
   reason: string;
@@ -256,7 +263,11 @@ export interface ResumeOptions extends PayOptions {
   maxDelayMs?: number;
   /** Default 2. */
   backoffFactor?: number;
-  /** Per-presentation timeout; a timeout counts as `unknown` and the next attempt follows. Default 30000. */
+  /**
+   * Per-presentation timeout for the seller's answer (its status and headers, after any redirect); a
+   * timeout counts as `unknown` and the next attempt follows. It does not limit reading the delivered
+   * body. Default 30000.
+   */
   attemptTimeoutMs?: number;
   /**
    * Stops waiting and resolves with the latest `pending` or `unknown` outcome (`aborted: true`).
@@ -1322,15 +1333,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
         const transaction = seen.transaction ?? pending.transaction;
         if (!transaction) return { status: 'failed', offer, attempts, reason: seen.reason, response: second, receipt };
         // A reported failure is the facilitator's word; the chain decides whether anything moved.
-        const reconciliation = await reconcileTransaction(pending, transaction, ctx.client);
-        if (reconciliation.status === 'confirmed') {
-          return { status: 'settled', offer, attempts, delivered: false, evidence: 'chain', response: second, receipt, reconciliation };
-        }
-        if (reconciliation.status === 'reverted' || reconciliation.status === 'mismatch') {
-          return { status: 'failed', offer, attempts, reason: `${seen.reason}. ${reconciliation.message}`, response: second, receipt, reconciliation };
-        }
-        const reason = `${seen.reason}, but the chain does not show transaction ${transaction} yet: ${reconciliation.message}`;
-        return { status: 'unknown', offer, attempts, pending: unsettled(pending, 'unknown', reason, { transaction, receipt }), reason, response: second };
+        return fromChain(unsettled(pending, 'unknown', seen.reason, { transaction, receipt }), seen.reason, second, ctx.client, false);
       }
       default: {
         // rejected, or a status a custom classifier added
@@ -1361,32 +1364,37 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
   };
 
   /**
-   * What the chain says about a payment: the named transaction, else the authorization's nonce.
-   * `unknown` while the authorization is unused and still valid (or the chain cannot be read).
+   * What the chain says about a payment: the named transaction, then the authorization's nonce.
+   * - A transaction that pays this payment (for EIP-3009, one that consumed its nonce): `settled`.
+   * - An authorization the chain shows used: `settled`.
+   * - `failed` only when nothing can still move: the named transaction reverted and the
+   *   authorization is unused, or the authorization expired unused.
+   * - Anything else is `unknown`: a transaction that does not match the payment (the hash can come
+   *   from the seller), an unreadable chain, or an unused authorization that is still valid. The
+   *   original payment could still settle, so a new payment is not safe yet.
    * `delivered` is what a `settled` answer reports (the seller already sent the resource, or not).
    */
   const fromChain = async (pending: PendingPayment, reason: string, response: Response | undefined, client: PublicClient | undefined, delivered: boolean): Promise<PaymentOutcome> => {
-    const { offer, attempts } = pending;
-    if (pending.transaction) {
-      const reconciliation = await reconcileTransaction(pending, pending.transaction, client);
-      if (reconciliation.status === 'confirmed') return { status: 'settled', offer, attempts, delivered, evidence: 'chain', response, receipt: pending.receipt, reconciliation };
-      if (reconciliation.status === 'reverted' || reconciliation.status === 'mismatch') {
-        return { status: 'failed', offer, attempts, reason: `${reason}. ${reconciliation.message}`, response, reconciliation };
-      }
-    }
+    const { offer, attempts, receipt } = pending;
+    const reconciliation = pending.transaction ? await reconcileTransaction(pending, pending.transaction, client) : undefined;
+    if (reconciliation?.status === 'confirmed') return { status: 'settled', offer, attempts, delivered, evidence: 'chain', response, receipt, reconciliation };
+    const onChain = reconciliation ? ` ${reconciliation.message}.` : '';
     const state = await authorizationState(pending, client);
     if (state.used === true) {
       // The authorization was consumed (unless the payer cancelled it): the payment settled. Undelivered: ask the seller to deliver.
-      return { status: 'settled', offer, attempts, delivered, evidence: 'authorization', response, receipt: pending.receipt };
+      return { status: 'settled', offer, attempts, delivered, evidence: 'authorization', response, receipt, reconciliation };
     }
     if (state.used === false && state.expired) {
-      return { status: 'failed', offer, attempts, reason: `${reason}. The authorization expired unused, so it can no longer settle; a new payment is safe`, response };
+      return { status: 'failed', offer, attempts, reason: `${reason}.${onChain} The authorization expired unused, so it can no longer settle; a new payment is safe`, response, receipt, reconciliation };
+    }
+    if (state.used === false && reconciliation?.status === 'reverted') {
+      return { status: 'failed', offer, attempts, reason: `${reason}.${onChain} The authorization is unused`, response, receipt, reconciliation };
     }
     const why =
       state.used === false
-        ? `${reason}. Its authorization is unused but valid until ${new Date(state.validBefore * 1000).toISOString()}, so the earlier attempt could still settle; resume after that to get a final answer`
-        : `${reason}. The chain could not be checked: ${state.error ?? 'the payment carries no readable authorization'}`;
-    return { status: 'unknown', offer, attempts, pending: unsettled(pending, 'unknown', why), reason: why, response };
+        ? `${reason}.${onChain} Its authorization is unused but valid until ${new Date(state.validBefore * 1000).toISOString()}, so the payment could still settle; resume after that to get a final answer`
+        : `${reason}.${onChain} The authorization could not be checked: ${state.error ?? 'the payment carries no readable authorization'}`;
+    return { status: 'unknown', offer, attempts, pending: unsettled(pending, 'unknown', why), reason: why, response, reconciliation };
   };
 
   /** Check a transaction a seller or facilitator named for this payment against the chain. */
@@ -1400,7 +1408,8 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       payer: account.address,
       errorReason: SETTLEMENT_PENDING_REASON,
     };
-    return reconcilePayment(receipt, offer, { payer: account.address, client: client ?? railFor(offer.network)?.publicClient });
+    // With the signed authorization, an EIP-3009 transaction must consume its nonce to count as this payment's.
+    return reconcilePayment(receipt, offer, { payer: account.address, authorization: pending.authorization, client: client ?? railFor(offer.network)?.publicClient });
   };
 
   /** Whether the payment's authorization was used on chain, and whether it has expired. */
@@ -1519,11 +1528,13 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       await sleep(Math.max(0, pending.updatedAt + delay - Date.now()), signal);
       if (signal?.aborted) return stopped();
 
-      // A named settlement transaction that reverted is final; re-presenting cannot change it.
+      // A named settlement transaction that reverted: ask the chain whether the authorization is still
+      // unused (then the payment failed) or was used by another transaction (then it settled).
       if (pending.transaction) {
         const reconciliation = await reconcileTransaction(pending, pending.transaction, readClient);
         if (reconciliation.status === 'reverted') {
-          return { status: 'failed', offer, attempts: pending.attempts, reason: reconciliation.message, receipt: pending.receipt, reconciliation };
+          const outcome = await fromChain(pending, pending.reason, undefined, readClient, false);
+          if (outcome.status !== 'unknown') return outcome;
         }
       }
 
@@ -1541,7 +1552,11 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       const headers = new Headers(pending.request.headers);
       for (const [k, v] of Object.entries(pending.paymentHeaders)) headers.set(k, v);
       headers.set('Access-Control-Expose-Headers', EXPOSED_RECEIPT_HEADERS);
-      const attemptSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)]) : AbortSignal.timeout(attemptTimeoutMs);
+      // The timeout covers getting an answer (headers), not reading it: the delivered body stays tied to
+      // this signal, so the timer is cleared as soon as `deliver` returns. Only `signal` can abort it after that.
+      const timer = new AbortController();
+      const timeout = setTimeout(() => timer.abort(new DOMException(`The paid request got no answer within ${attemptTimeoutMs} ms`, 'TimeoutError')), attemptTimeoutMs);
+      const attemptSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
       const paid = new Request(pending.request.url, { method: pending.request.method, headers, body: pending.request.body as BodyInit | undefined, redirect: 'manual', signal: attemptSignal });
       pending = { ...pending, attempts: pending.attempts + 1, updatedAt: Date.now() };
       let sent: { second?: Response; result?: Response; error?: unknown };
@@ -1550,6 +1565,8 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       } catch (error) {
         if (signal?.aborted) return { ...stopped(), pending: unsettled(pending, last.status, last.reason), attempts: pending.attempts };
         sent = { error };
+      } finally {
+        clearTimeout(timeout);
       }
       const outcome = await finish(pending, sent, { resumed: true, client: readClient });
       if ((outcome.status === 'pending' || outcome.status === 'unknown') && !final.has(outcome)) {
@@ -1578,10 +1595,26 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
     return header ? decodeReceipt(header, offer, content) : undefined;
   };
 
-  /** `Payment-Receipt` of an MPP payment, completed with what the payer knows: itself, and the amount (a charge settles exactly that). */
+  /**
+   * `Payment-Receipt` of an MPP payment, completed with what the payer knows: itself, and the amount (a
+   * charge settles exactly that). `Payment-Receipt` only reports success: a radius-sdk seller that
+   * delivered before settlement finished (`settle: 'after'`) sends no `Payment-Receipt` and an unsettled
+   * `PAYMENT-RESPONSE` (`success: false`, `settlement_pending` or `settlement_unknown`) instead.
+   */
   const mppReceipt = (res: Response, offer: MppOffer): PaymentReceipt | undefined => {
     const header = res.headers.get(MPP_RECEIPT_HEADER);
-    if (!header) return undefined;
+    if (!header) {
+      const unsettled = res.headers.get('payment-response');
+      if (!unsettled) return undefined;
+      try {
+        const decoded = decodePaymentReceipt(unsettled, offer.network);
+        if (decoded.success) return undefined; // an MPP success is only ever a Payment-Receipt
+        const checked = validatePaymentReceipt(decoded, { scheme: 'exact', amount: offer.amount, network: offer.network, asset: offer.asset, payer: account.address, classify });
+        return { ...checked, protocol: 'mpp' };
+      } catch {
+        return undefined;
+      }
+    }
     try {
       return {
         ...decodeMppReceipt(header, offer.network),

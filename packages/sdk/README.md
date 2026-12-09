@@ -169,7 +169,10 @@ What you get, on the wire, with no Radius-specific client knowledge required:
   the buyer presents the same payment again. With `settle: 'after'` the handler has run and
   `/verify` would refuse the payment once it settles, so both deliver the handler's response with
   a `PAYMENT-RESPONSE` of `success: false` (`settlement_pending` or `settlement_unknown`); reconcile
-  them from `onSettlement`. Only rejections and failures are `402`. `onSettlement(outcome, context)` reports every attempt (`settled`, `pending`, `unknown`,
+  them from `onSettlement`. Only rejections and failures are `402`. MPP gets the same answers, with
+  that `PAYMENT-RESPONSE` in place of a `Payment-Receipt` (which only reports success); with
+  `settle: 'before'` the handler remembers (in memory, per instance) MPP credentials it left pending
+  or unknown and skips `/verify` when they are presented again. x402 never calls `/verify` there. `onSettlement(outcome, context)` reports every attempt (`settled`, `pending`, `unknown`,
   `rejected`, `failed`) with the signed payment; `classifySettlement` replaces the rule that
   recognises a pending answer.
 - `eip2612GasSponsoring` is declared only when the 402 carries a Permit2 offer and that offer's
@@ -293,7 +296,9 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   again with backoff until it settles (delivering the original purchase), fails or is rejected. It
   never signs a new payment; aborting stops the wait, not the payment. When the seller delivered
   with an unsettled receipt (`settle: 'after'`), the outcome has `delivered: true` and
-  `pending.replayable: false`, and `resume` only checks the chain. Plain `payFetch` keeps its
+  `pending.replayable: false`, and `resume` only checks the chain. `failed` means the named
+  transaction reverted with the authorization unused, or the authorization expired unused; a
+  transaction that does not match the payment leaves it `unknown`. Plain `payFetch` keeps its
   behaviour; `onPaymentPending` hands its callers the same record. The record holds a signed
   authorization that anyone can settle until it expires: keep it like a secret and never log it.
 - Redirects: `fetch` follows them before the 402 (its limit of 20) and the request is paid at the final URL

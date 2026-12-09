@@ -16,7 +16,7 @@ import { SettleError, type PaymentPayload, type PaymentRequirements, type Settle
 import { resolveNetwork, explorerTxUrl, isNetworkId, overridesOf, type Address, type NetworkInput, type NetworkOverrides, type PaymentNetwork } from '../networks.js';
 import { resolvePrice, type Price } from '../amounts.js';
 import { PAYMENT_RESPONSE_HEADER, type ChargeEvidence, type PaymentReceipt } from '../receipt.js';
-import { SETTLEMENT_UNKNOWN_REASON, classifySettlement, type SettleResponseLike, type SettlementClassifier, type SettlementStatus } from '../outcome.js';
+import { SETTLEMENT_PENDING_REASON, SETTLEMENT_UNKNOWN_REASON, classifySettlement, type SettleResponseLike, type SettlementClassifier, type SettlementStatus } from '../outcome.js';
 import { RadiusFacilitatorClient, SettlementUnknownError, withUnknownOutcomes, type FacilitatorOptions } from './facilitator.js';
 import { RadiusExactScheme, type GasSponsoringMode, type SettleMode } from './scheme.js';
 import { requestContext, requestOf } from './adapter.js';
@@ -723,12 +723,25 @@ export function createPaymentHandler(radius: RadiusServer, routes: RoutesConfig)
   /** Pay with an MPP credential: verify against the route's x402 offers, settle per `settle`, attach `Payment-Receipt`. */
   const handleMpp = async (request: Request, context: HTTPRequestContext, x402Challenge: Response, next: NextHandler): Promise<Response> => {
     const m = mpp!;
-    const failed = (f: Extract<MppVerification, { ok: false }>) =>
+    /**
+     * A pending or unknown settle as an x402 `PAYMENT-RESPONSE` (`success: false`, `settlement_pending` or
+     * `settlement_unknown`, any `transaction`): MPP's `Payment-Receipt` only reports success.
+     */
+    const unsettledHeader = (f: Extract<MppVerification, { ok: false }>, v: Extract<MppVerification, { ok: true }>): string =>
+      encodePaymentResponseHeader({
+        success: false,
+        errorReason: f.status === 503 ? SETTLEMENT_PENDING_REASON : SETTLEMENT_UNKNOWN_REASON,
+        errorMessage: f.reason,
+        transaction: f.settle?.transaction ?? '',
+        network: v.network.network,
+        payer: v.payer,
+      });
+    const failed = (f: Extract<MppVerification, { ok: false }>, v?: Extract<MppVerification, { ok: true }>) =>
       f.status === 503
-        ? settlementPendingResponse(retryAfter, f.settle ?? { success: false })
+        ? settlementPendingResponse(retryAfter, f.settle ?? { success: false }, v && unsettledHeader(f, v))
         : f.status === 502
-          ? f.settle || f.error instanceof SettlementUnknownError
-            ? settlementUnknownResponse(retryAfter, f.reason)
+          ? MppPayments.isUnsettledFailure(f)
+            ? settlementUnknownResponse(retryAfter, f.reason, v && unsettledHeader(f, v))
             : jsonResponse({ error: 'facilitator_error', message: f.reason }, 502)
           : m.rejection(request, x402Challenge, f.reason);
     /** Settle and report the outcome to `onSettlement` (MPP settles outside x402 core's hooks). */
@@ -753,7 +766,7 @@ export function createPaymentHandler(radius: RadiusServer, routes: RoutesConfig)
 
     if (radius.settleMode === 'before') {
       const settled = await settle(verified, 'before-handler');
-      if (!settled.ok) return failed(settled);
+      if (!settled.ok) return failed(settled, verified);
       await radius.notifySettled(settled.receipt, context);
       let res: Response;
       try {
@@ -768,7 +781,19 @@ export function createPaymentHandler(radius: RadiusServer, routes: RoutesConfig)
     const res = await next(request);
     if (res.status >= 400) return res;
     const settled = await settle(verified, 'after-handler');
-    if (!settled.ok) return failed(settled);
+    if (!settled.ok) {
+      // Pending or unknown after the handler ran: presenting the credential again would fail `/verify`
+      // once the transaction mines, so deliver, as x402 does (`deliverUnsettled`). `Payment-Receipt` only
+      // reports success, so the unsettled outcome goes in `PAYMENT-RESPONSE` (`success: false`), with no
+      // `Payment-Receipt`; the buyer confirms on chain and the seller reconciles through `onSettlement`.
+      if (MppPayments.isUnsettledFailure(settled)) {
+        const out = mutable(res);
+        out.headers.set(PAYMENT_RESPONSE_HEADER, unsettledHeader(settled, verified));
+        out.headers.set('Cache-Control', 'no-store');
+        return out;
+      }
+      return failed(settled);
+    }
     await radius.notifySettled(settled.receipt, context);
     return withReceipt(res, settled.receipt);
   };

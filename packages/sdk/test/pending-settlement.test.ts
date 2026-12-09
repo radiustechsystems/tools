@@ -6,6 +6,8 @@
  * against that transaction instead of a second one. The chain is a stubbed viem client. Nothing
  * here touches a network or a funded wallet.
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeAbiParameters, encodeEventTopics, parseAbiItem, type Address, type Hex, type PublicClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -36,15 +38,24 @@ const PRICE = 1000n; // '0.001' USDC
 const URL_PAID = 'http://seller.test/api/report';
 const FAST = { initialDelayMs: 1, maxDelayMs: 5 };
 
-afterEach(() => vi.restoreAllMocks());
+/** The EIP-3009 nonce the stub facilitator settled; the stub chain's `TX` consumes it (`AuthorizationUsed`). */
+let settledNonce: Hex | undefined;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  settledNonce = undefined;
+});
 
 // -- chain ---------------------------------------------------------------------------------------
 
 const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
+const AUTHORIZATION_USED = parseAbiItem('event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)');
+const authorizationUsed = (nonce: Hex) => ({ address: ASSET, topics: encodeEventTopics({ abi: [AUTHORIZATION_USED], eventName: 'AuthorizationUsed', args: { authorizer: BUYER.address, nonce } }), data: '0x' as Hex, blockNumber: 9n, logIndex: 1, transactionHash: TX });
 
 /** A chain that knows `TX` once `mined` (succeeded or reverted) and answers EIP-3009 `authorizationState`. */
 function chain() {
-  const state = { mined: undefined as undefined | 'success' | 'reverted', authorizationUsed: false as boolean | 'error', reads: 0 };
+  // `usesNonce` overrides the nonce `TX` consumes: a transaction that settled another payment.
+  const state = { mined: undefined as undefined | 'success' | 'reverted', authorizationUsed: false as boolean | 'error', reads: 0, usesNonce: undefined as Hex | undefined };
   const client = {
     getTransactionReceipt: async ({ hash }: { hash: Hex }) => {
       state.reads++;
@@ -54,7 +65,10 @@ function chain() {
         blockNumber: 9n,
         logs:
           state.mined === 'success'
-            ? [{ address: ASSET, topics: encodeEventTopics({ abi: [TRANSFER], eventName: 'Transfer', args: { from: BUYER.address, to: PAY_TO } }), data: encodeAbiParameters([{ type: 'uint256' }], [PRICE]), blockNumber: 9n, logIndex: 0, transactionHash: TX }]
+            ? [
+                { address: ASSET, topics: encodeEventTopics({ abi: [TRANSFER], eventName: 'Transfer', args: { from: BUYER.address, to: PAY_TO } }), data: encodeAbiParameters([{ type: 'uint256' }], [PRICE]), blockNumber: 9n, logIndex: 0, transactionHash: TX },
+                ...((state.usesNonce ?? settledNonce) ? [authorizationUsed((state.usesNonce ?? settledNonce)!)] : []),
+              ]
             : [],
       };
     },
@@ -95,6 +109,7 @@ function facilitator(steps: Step[]) {
     settle: async (payload: PaymentPayload, requirements: PaymentRequirements) => {
       seen.settleCalls++;
       seen.signatures.add(String((payload.payload as { signature?: string }).signature));
+      settledNonce = (payload.payload as { authorization?: { nonce?: Hex } }).authorization?.nonce;
       if (seen.broadcasts === 0) seen.broadcasts = 1; // the first settle broadcasts TX; later ones reuse it
       const step = steps[Math.min(i++, steps.length - 1)];
       if (step === 'hang') throw new Error('socket hang up');
@@ -441,6 +456,51 @@ describe('buyer: pay() and resume() recover the original authorization', () => {
     expect(settled).toMatchObject({ delivered: false, evidence: 'chain', reconciliation: { status: 'confirmed' } });
   });
 
+  it('a named transaction that pays the right amount for another authorization is not this payment: unknown while the authorization is unused', async () => {
+    // The facilitator (or seller) names TX, which moved the price from the buyer to the seller, but
+    // for an earlier payment: it consumed another nonce. This payment's authorization is unused and valid.
+    const fac = facilitator(['reverted']);
+    const b = buyer(seller(fac.client).app);
+    const { state, client } = chain();
+    state.mined = 'success';
+    state.usesNonce = `0x${'22'.repeat(32)}`;
+    const outcome = expectStatus(await b.payFetch.pay(URL_PAID, undefined, { client }), 'unknown');
+    expect(outcome.reconciliation).toMatchObject({ status: 'mismatch', reason: 'authorization_not_used', transaction: TX });
+    expect(outcome.reason).toMatch(/unused but valid until/);
+    expectSamePayment(b);
+  });
+
+  it("a seller-supplied hash that does not match, with the authorization unused: resume ends unknown, never failed, and signs nothing new", async () => {
+    // The 503 names TX (pending; x402 core retries a pending settle once); the re-presentation is refused. TX moved nothing for this payment.
+    const fac = facilitator(['pending', 'pending', 'reject']);
+    const b = buyer(seller(fac.client).app);
+    const { state, client } = chain();
+    const first = expectStatus(await b.payFetch.pay(URL_PAID, undefined, { client }), 'pending');
+    expect(first.pending.transaction).toBe(TX);
+    state.mined = 'success';
+    state.usesNonce = `0x${'22'.repeat(32)}`;
+    const done = expectStatus(await b.payFetch.resume(first.pending, { ...FAST, client }), 'unknown');
+    expect(done.reconciliation).toMatchObject({ status: 'mismatch', reason: 'authorization_not_used' });
+    expect(done.reason).toMatch(/could still settle/);
+    expectSamePayment(b);
+  });
+
+  it('a reverted transaction is failed only once the authorization is shown unused: used elsewhere is settled, unreadable is unknown', async () => {
+    const { state, client } = chain();
+    state.mined = 'reverted';
+    state.authorizationUsed = false;
+    const failed = expectStatus(await buyer(seller(facilitator(['reverted']).client).app).payFetch.pay(URL_PAID, undefined, { client }), 'failed');
+    expect(failed.reason).toMatch(/authorization is unused/);
+
+    state.authorizationUsed = true; // another transaction consumed it
+    const settled = expectStatus(await buyer(seller(facilitator(['reverted']).client).app).payFetch.pay(URL_PAID, undefined, { client }), 'settled');
+    expect(settled).toMatchObject({ evidence: 'authorization', delivered: false, reconciliation: { status: 'reverted' } });
+
+    state.authorizationUsed = 'error';
+    const unread = expectStatus(await buyer(seller(facilitator(['reverted']).client).app).payFetch.pay(URL_PAID, undefined, { client }), 'unknown');
+    expect(unread.reason).toMatch(/could not be checked/);
+  });
+
   it("settle: 'after' pending: delivered and pending, not replayable; resume asks the chain and never sends the payment again", async () => {
     const fac = facilitator(['pending']);
     // As the Radius facilitator does: /verify refuses an authorization once its transaction mined.
@@ -506,6 +566,26 @@ describe('buyer: pay() and resume() recover the original authorization', () => {
     expectSamePayment(b);
   });
 
+  it("settle: 'before' (x402) never calls /verify, so a re-presentation after the transaction mined still reaches /settle", async () => {
+    // x402 core settles 'before' payments in its upfront flow: /settle only. A facilitator whose /verify
+    // refuses a used nonce therefore cannot turn the retry into a 402.
+    const fac = facilitator(['pending', 'pending', 'success']);
+    const { state, client } = chain();
+    fac.client.verify = async () => {
+      fac.seen.verifyCalls++;
+      return state.mined ? { isValid: false, invalidReason: 'nonce_used', payer: BUYER.address } : { isValid: true, payer: BUYER.address };
+    };
+    const s = seller(fac.client, 'before');
+    const b = buyer(s.app);
+    const first = expectStatus(await b.payFetch.pay(URL_PAID), 'pending');
+    state.mined = 'success';
+    const done = expectStatus(await b.payFetch.resume(first.pending, { ...FAST, client }), 'settled');
+    expect(done).toMatchObject({ delivered: true, evidence: 'receipt' });
+    expect(fac.seen.verifyCalls).toBe(0);
+    expect(s.deliveries()).toBe(1);
+    expectSamePayment(b);
+  });
+
   it('replays the original method and body', async () => {
     const s = seller(facilitator(['success']).client);
     const b = buyer(s.app, { lose: (n) => n === 1 });
@@ -513,6 +593,35 @@ describe('buyer: pay() and resume() recover the original authorization', () => {
     expect(first.pending.request).toMatchObject({ method: 'POST', url: URL_PAID });
     const done = expectStatus(await b.payFetch.resume(first.pending, FAST), 'settled');
     expect(await done.response!.json()).toEqual({ report: 'CONTENT', body: 'query=1' });
+  });
+
+  it('the attempt timeout covers the answer, not the delivered body: a slow body after fast headers is read in full', async () => {
+    const fac = facilitator(['pending', 'pending', 'success']);
+    const shop = seller(fac.client);
+    // A real HTTP server and Node's fetch: headers at once, the paid body 300 ms later.
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+      const answer = await shop.app(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined }));
+      const body = Buffer.from(await answer.arrayBuffer());
+      res.writeHead(answer.status, Object.fromEntries(answer.headers));
+      res.flushHeaders();
+      if (answer.status === 200) await new Promise((r) => setTimeout(r, 300));
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/report`;
+      const payFetch = createRadiusFetch({ network: NETWORK, signer: BUYER, maxPerRequest: '0.01' });
+      const first = expectStatus(await payFetch.pay(url), 'pending');
+      const done = expectStatus(await payFetch.resume(first.pending, { ...FAST, attemptTimeoutMs: 100 }), 'settled');
+      expect(done.delivered).toBe(true);
+      expect(await done.response!.json()).toMatchObject({ report: 'CONTENT' });
+    } finally {
+      server.close();
+    }
   });
 
   it('stops after maxAttempts while still pending, and never signs again', async () => {
@@ -668,5 +777,114 @@ describe('upstream adapters', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+// -- MPP -----------------------------------------------------------------------------------------
+
+describe('MPP: a pending or unknown settlement does not leave the buyer charged with nothing', () => {
+  const SECRET = 'mpp-test-secret-0123456789abcdefghijklmnop';
+
+  /** The stub facilitator, with a `/verify` that refuses a used nonce once the transaction mined, as the Radius facilitator does. */
+  function radiusLike(steps: Step[], state: { mined?: string }) {
+    const fac = facilitator(steps);
+    fac.client.verify = async () => {
+      fac.seen.verifyCalls++;
+      return state.mined ? { isValid: false, invalidReason: 'invalid_exact_evm_payload_authorization_nonce', invalidMessage: 'Authorization nonce already used', payer: BUYER.address } : { isValid: true, payer: BUYER.address };
+    };
+    return fac;
+  }
+
+  function mppSeller(fac: FacilitatorClient, settle: 'before' | 'after') {
+    let deliveries = 0;
+    const outcomes: SettlementOutcome[] = [];
+    const pay = radiusPayments({ network: NETWORK, facilitator: fac, settle, settlementRetryAfter: 0, payTo: PAY_TO, routes: { 'GET /api/report': '0.001' }, mpp: { secretKey: SECRET }, onSettlement: (o) => void outcomes.push(o) });
+    const app = pay.wrap(async () => {
+      deliveries++;
+      return Response.json({ report: 'CONTENT' });
+    });
+    return { app, outcomes, deliveries: () => deliveries };
+  }
+
+  function mppBuyer(app: (r: Request) => Promise<Response>) {
+    const credentials: string[] = [];
+    const signer = { address: BUYER.address, signTypedData: vi.fn((args: Parameters<typeof BUYER.signTypedData>[0]) => BUYER.signTypedData(args)) };
+    const payFetch = createRadiusFetch({
+      network: NETWORK,
+      signer,
+      maxPerRequest: '0.01',
+      protocols: ['mpp'],
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const auth = request.headers.get('authorization');
+        if (auth) credentials.push(auth);
+        return app(request);
+      }) as typeof fetch,
+    });
+    return { payFetch, signer, credentials };
+  }
+
+  it("settle: 'before': the same credential, presented again after the transaction mined, skips /verify and settles", async () => {
+    const { state, client } = chain();
+    const fac = radiusLike(['pending', 'success'], state);
+    const s = mppSeller(fac.client, 'before');
+    const b = mppBuyer(s.app);
+    const first = expectStatus(await b.payFetch.pay(URL_PAID, undefined, { client }), 'pending');
+    expect(first.response?.status).toBe(503);
+    expect(first.offer.protocol).toBe('mpp');
+
+    state.mined = 'success'; // from here the facilitator's /verify refuses the nonce
+    const done = expectStatus(await b.payFetch.resume(first.pending, { ...FAST, client }), 'settled');
+    expect(done).toMatchObject({ delivered: true, evidence: 'receipt', receipt: { protocol: 'mpp', transaction: TX } });
+    expect(await done.response!.json()).toMatchObject({ report: 'CONTENT' });
+    expect(fac.seen.verifyCalls).toBe(1); // the first presentation only
+    expect(fac.seen.settleCalls).toBe(2);
+    expect(s.deliveries()).toBe(1);
+    expect(s.outcomes.map((o) => o.status)).toEqual(['pending', 'settled']);
+    expect(b.signer.signTypedData).toHaveBeenCalledTimes(1);
+    expect(new Set(b.credentials).size).toBe(1);
+  });
+
+  it("settle: 'before': a credential that was never left unsettled is still verified", async () => {
+    const { state, client } = chain();
+    state.mined = 'success';
+    const fac = radiusLike(['success'], state);
+    const outcome = expectStatus(await mppBuyer(mppSeller(fac.client, 'before').app).payFetch.pay(URL_PAID, undefined, { client }), 'rejected');
+    expect(outcome.response?.status).toBe(402);
+    expect(fac.seen.verifyCalls).toBe(1);
+    expect(fac.seen.settleCalls).toBe(0);
+  });
+
+  it("settle: 'after': a pending settlement delivers the handler's response with an unsettled PAYMENT-RESPONSE and no Payment-Receipt", async () => {
+    const { state, client } = chain();
+    const fac = radiusLike(['pending'], state);
+    const s = mppSeller(fac.client, 'after');
+    const b = mppBuyer(s.app);
+    const first = expectStatus(await b.payFetch.pay(URL_PAID, undefined, { client }), 'pending');
+    expect(first).toMatchObject({ delivered: true, pending: { replayable: false, transaction: TX } });
+    expect(first.response?.status).toBe(200);
+    expect(first.response?.headers.get('payment-receipt')).toBeNull();
+    expect(getPaymentReceipt(first.response!, NETWORK)).toMatchObject({ success: false, errorReason: 'settlement_pending', transaction: TX });
+    expect(first.response?.headers.get('cache-control')).toBe('no-store');
+    expect(await first.response!.json()).toMatchObject({ report: 'CONTENT' });
+
+    state.mined = 'success';
+    const done = expectStatus(await b.payFetch.resume(first.pending, { ...FAST, client }), 'settled');
+    expect(done).toMatchObject({ delivered: true, evidence: 'chain', reconciliation: { status: 'confirmed' } });
+    expect(b.credentials).toHaveLength(1); // resume asked the chain; the credential was never sent again
+    expect(s.deliveries()).toBe(1);
+  });
+
+  it("settle: 'after': a settle with no facilitator answer delivers with a settlement_unknown PAYMENT-RESPONSE", async () => {
+    const { state, client } = chain();
+    const s = mppSeller(radiusLike(['hang'], state).client, 'after');
+    const b = mppBuyer(s.app);
+    const first = expectStatus(await b.payFetch.pay(URL_PAID, undefined, { client }), 'unknown');
+    expect(first).toMatchObject({ delivered: true, pending: { replayable: false } });
+    expect(getPaymentReceipt(first.response!, NETWORK)).toMatchObject({ success: false, errorReason: 'settlement_unknown' });
+    expect(s.outcomes.map((o) => o.status)).toEqual(['unknown']);
+    state.authorizationUsed = true;
+    expect(await b.payFetch.resume(first.pending, { ...FAST, client })).toMatchObject({ status: 'settled', delivered: true, evidence: 'authorization' });
+    expect(b.credentials).toHaveLength(1);
   });
 });
