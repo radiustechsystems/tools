@@ -49,10 +49,10 @@ After signup, you'll have:
 
 In the dashboard, click Add Funds and claim {STABLECOIN}.
 
-**This is a real dollar pegged stablecoin (ERC-20 token) pegged 1:1 to {CURRENCY_SYMBOL}.** Use it for transactions on Radius and bridge it to other networks (Ethereum, Base).
+**This is a real dollar pegged stablecoin (ERC-20 token) pegged 1:1 to {CURRENCY_SYMBOL}.** Use it for transactions on Radius and bridge it to Base.
 
 :::tip[Programmatic access]
-To fund a testnet wallet without the Dashboard - for example, in a script or agent workflow - use [Create and Fund a Wallet](/build/wallet). The agentic faucet flow is testnet only; use the Dashboard or bridge stablecoins for mainnet.
+To fund a wallet without the Dashboard - for example, in a script or agent workflow - use [Create and Fund a Wallet](/build/wallet) or the [Faucet API](/reference/faucet-api). On mainnet the faucet sends 0.01 {STABLECOIN} per address per day; [bridge from Base](/build/bridge) for more.
 :::
 
 Claude Code prompt:
@@ -98,9 +98,9 @@ const client = createWalletClient({
   transport: http(),
 });
 
-// Send {STABLECOIN} (ERC-20 transfer)
+// Send SBC (ERC-20 transfer)
 const hash = await client.writeContract({
-  address: FEE_CONTRACT, // {STABLECOIN} contract
+  address: FEE_CONTRACT, // SBC contract
   abi: [
     {
       name: 'transfer',
@@ -114,7 +114,7 @@ const hash = await client.writeContract({
     },
   ],
   functionName: 'transfer',
-  args: ['0xRecipientAddress', parseUnits('1', STABLECOIN_DECIMALS)], // 1 {STABLECOIN} ({STABLECOIN_DECIMALS} decimals)
+  args: ['0xRecipientAddress', parseUnits('1', STABLECOIN_DECIMALS)], // 1 SBC (6 decimals)
 });
 
 console.log('Transaction hash:', hash);
