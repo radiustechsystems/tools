@@ -123,6 +123,14 @@ radius-cli wallet balance 0x0000000000000000000000000000000000000000 --json
 
 Without `--json`, each asset and the total print on their own line (`SBC:`, `RUSD:`, `Total:`), so you can `grep` one of them. The JSON reports `sbc` and `rusd` separately (with `sbcWei` and `rusdWei`), their sum as `totalUsd`, and `aggregateWei`, the value `eth_getBalance` returns. On Radius `eth_getBalance` already includes {STABLECOIN}; see [The Turnstile and balances](/reference/ethereum-compatibility#the-turnstile-and-balances).
 
+Request a faucet drip for the local account (testnet 0.5 {STABLECOIN}; mainnet 0.01 {STABLECOIN} per day):
+
+```bash
+RADIUS_HOME=.radius radius-cli --network testnet wallet faucet
+```
+
+With `--json`, the output is `{address, network, amount, txHash, explorerUrl}`. See [Faucet API](/reference/faucet-api) for the limits and error codes.
+
 Sign and verify messages:
 
 ```bash
