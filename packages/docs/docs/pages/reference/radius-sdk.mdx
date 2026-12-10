@@ -526,6 +526,17 @@ const pay = radiusPayments({
 
 The same `payTo` receives on every network. A price in display units is converted for each network's asset. A price that names an asset with `{ amount, asset }` is rejected when there are several networks. Receipts report the network a payment settled on. With `networks`, top-level `facilitator` and overrides apply to the first network.
 
+An entry is a network, or an object with these fields. Use a one-entry `networks` to set them for a single network:
+
+| Field                 | Type                                  | Default                                              | Description                                                                             |
+| --------------------- | ------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `network`             | A preset ID or a `PaymentNetwork`     | Required                                             | See [Networks](#networks)                                                               |
+| `facilitator`         | options object or `FacilitatorClient` | The network's facilitator                            | See [Facilitator](#facilitator)                                                         |
+| `assetTransferMethod` | `'eip3009'` or `'permit2'`            | The first method the facilitator lists for the asset | The transfer method of this network's offer; the facilitator must list it for the asset |
+| `gasSponsoring`       | `'auto'` or boolean                   | The top-level `gasSponsoring`                        | `gasSponsoring` for this network's offer                                                |
+
+A 402 carries one `eip2612GasSponsoring` declaration for all its offers. It stays while any Permit2 offer's network declares it.
+
 ### Facilitator
 
 For `radiusPayments` and `createRadiusServer`, `facilitator` takes:
@@ -535,7 +546,9 @@ For `radiusPayments` and `createRadiusServer`, `facilitator` takes:
 - `{ timeoutMs }` to bound facilitator calls
 - a `FacilitatorClient` from `@x402/core/server` for a self-hosted facilitator
 
-The seller offers whichever of `eip3009` and `permit2` the facilitator lists first for `exact`, and `eip3009` when it names none. The Radius facilitators list `eip3009` first. This does not add EIP-3009 support to a token: the configured asset must support the selected transfer method.
+Each offer follows the `exact` kinds the facilitator's `/supported` lists for the network's own asset. A kind belongs to the asset when the token address and EIP-712 `name` and `version` it names, if any, are the asset's. A kind that names no token applies to any asset; a kind that names another token is ignored. The offer uses the first transfer method listed for the asset (or the entry's `assetTransferMethod`), and `eip3009` when the kind names none. Its `name` and `version` are always the asset's own. The Radius facilitators list `eip3009` first for SBC on Radius.
+
+When the facilitator lists no `exact` kind for the asset, or none for the transfer method you asked for, `radiusPayments` answers paid routes with `502` and a message that names the asset, the network and the kinds the facilitator does list. Choosing a transfer method does not add support for it to a token: the asset must support the method the offer names.
 
 ## Environment variables
 

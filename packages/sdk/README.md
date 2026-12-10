@@ -146,8 +146,9 @@ has an adapter for yet.
 What you get, on the wire, with no Radius-specific client knowledge required:
 
 - Unpaid request → `402` with a `PAYMENT-REQUIRED` header: `exact` scheme, SBC via EIP-3009
-  (the transfer method the facilitator lists first, so no approval and no gas for the payer;
-  Permit2 is offered only if a facilitator lists it first). A Permit2 offer comes with
+  (the transfer method the facilitator lists first for the asset, so no approval and no gas for
+  the payer; Permit2 is offered when a facilitator lists it first for the asset, or when a
+  `networks` entry asks for it with `assetTransferMethod`). A Permit2 offer comes with
   `eip2612GasSponsoring` declared when the facilitator supports it, which lets a first-time
   Permit2 payer skip the approval transaction; an EIP-3009 offer needs no approval and declares
   nothing.
@@ -528,6 +529,10 @@ const pay = radiusPayments({
 Receipts (`payment.network`, `explorerUrl`) say which network a payment settled on. A price given
 as `{ amount, asset }` names one token, so it is rejected when several networks are configured.
 
+An entry can also set `assetTransferMethod` (`'eip3009'` or `'permit2'`, instead of the first
+method the facilitator lists for the network's asset) and its own `gasSponsoring`, for example
+`networks: [{ network: 'base', assetTransferMethod: 'permit2' }]`.
+
 **Facilitator.** Defaults to the network's (the Radius facilitator on Radius), with a live
 `/supported` lookup. Options: `facilitator: { url, apiKey }` for another hosted facilitator,
 `facilitator: { live: false }` to skip the lookup and use the built-in Radius answer (Radius only;
@@ -536,6 +541,12 @@ faster cold start, but stale if the facilitator changes), or `facilitator: myCli
 `settle`) for a self-hosted facilitator or one with its own auth (for example a JWT-authenticated
 hosted facilitator). With `networks`, top-level `facilitator` and overrides apply to the first
 network; give the others theirs in `{ network, facilitator }`.
+
+Each offer follows the `exact` kinds `/supported` lists for the network's own asset: a kind whose
+token address or EIP-712 `name` and `version` are another token's is ignored, and one that names no
+token applies to any. The offer's `name` and `version` are always the asset's own. A facilitator
+that lists no `exact` kind for the asset, or none for the `assetTransferMethod` you asked for, makes
+paid routes answer `502` with a message that says what it does list.
 
 ## Protocols: x402 and MPP
 

@@ -97,7 +97,7 @@ describe('radiusPayments facilitator configuration', () => {
       const url = String(input instanceof Request ? input.url : input);
       calls.push(url);
       if (url.endsWith('/supported')) {
-        return Response.json({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:72344', extra: { assetTransferMethod: 'permit2', name: 'Custom Name', version: '9' } }], extensions: ['eip2612GasSponsoring'], signers: {} });
+        return Response.json({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:72344', extra: { assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' } }], extensions: ['eip2612GasSponsoring'], signers: {} });
       }
       throw new Error(`unexpected fetch ${url}`);
     });
@@ -111,8 +111,8 @@ describe('radiusPayments facilitator configuration', () => {
     const res = await app.request('/p');
     await app.request('/p');
     expect(calls).toEqual(['https://facilitator.testnet.radiustech.xyz/supported']);
-    // The live answer, not the built-in one, shapes the challenge.
-    expect(decodePaymentRequiredHeader(res.headers.get('payment-required')!).accepts[0].extra).toMatchObject({ name: 'Custom Name', version: '9' });
+    // The live answer, not the built-in one (which lists eip3009 first), shapes the challenge.
+    expect(decodePaymentRequiredHeader(res.headers.get('payment-required')!).accepts[0].extra).toMatchObject({ assetTransferMethod: 'permit2' });
   });
 
   it('advertises eip3009 when the facilitator lists it first (SBC with EIP-3009)', async () => {

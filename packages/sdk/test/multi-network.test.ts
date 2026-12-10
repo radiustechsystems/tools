@@ -7,9 +7,9 @@ import { recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import { createRadiusFetch, RadiusPaymentError, type PaymentOffer, type RadiusFetchOptions } from '../src/client/index.js';
-import { baseChain, baseMainnet, baseSepolia, definePaymentNetwork, radiusTestnet, SBC, USDC_BASE, USDC_BASE_SEPOLIA } from '../src/networks.js';
+import { baseChain, baseMainnet, baseSepolia, baseSepoliaChain, definePaymentNetwork, OUSD, radiusMainnet, radiusTestnet, SBC, tempoMainnet, tempoModerato, USDC_BASE, USDC_BASE_SEPOLIA, type PaymentAsset, type PaymentNetwork } from '../src/networks.js';
 import { getPaymentReceipt } from '../src/receipt.js';
-import { radiusPayments, RadiusServer } from '../src/server/index.js';
+import { radiusFacilitators, radiusPayments, RadiusServer, type FacilitatorClient, type RadiusPaymentsOptions } from '../src/server/index.js';
 
 const PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as Hex;
 const SIGNER = privateKeyToAccount(PK);
@@ -392,5 +392,157 @@ describe('radiusPayments on several networks', () => {
     expect(() => new RadiusServer({ network: 'testnet', networks: ['base-sepolia'] })).toThrow(/network or networks, not both/);
     expect(() => new RadiusServer({ networks: [] })).toThrow(/networks is empty/);
     expect(() => new RadiusServer({ networks: ['base-sepolia', 'base-sepolia'] })).toThrow(/listed twice/);
+  });
+});
+
+// -- seller: which of a facilitator's kinds an offer follows ---------------------------------------
+
+/** SBC on Base Sepolia and on Base: tokens the Radius facilitators settle there next to USDC. */
+const SBC_BASE_SEPOLIA: PaymentAsset = { address: '0xf9FB20B8E097904f0aB7d12e9DbeE88f2dcd0F16', symbol: 'SBC', decimals: 6, name: 'Stable Coin', version: '1' };
+const SBC_BASE: PaymentAsset = { address: '0xfdcC3dd6671eaB0709A4C0f3F53De9a333d80798', symbol: 'SBC', decimals: 6, name: 'Stable Coin', version: '1' };
+
+const kind = (network: PaymentNetwork, asset: PaymentAsset, scheme: 'exact' | 'upto', assetTransferMethod: 'eip3009' | 'permit2') => ({
+  x402Version: 2,
+  network: network.network,
+  asset: asset.address,
+  scheme,
+  extra: { assetTransferMethod, name: asset.name, version: asset.version, ...(scheme === 'upto' ? { facilitatorAddress: PAY_TO } : {}) },
+});
+
+/** The kinds the Radius facilitators' `/supported` listed on 2026-12-10, in their order: on Base, USDC before SBC. */
+const TESTNET_KINDS = [
+  kind(radiusTestnet, SBC, 'exact', 'eip3009'),
+  kind(radiusTestnet, SBC, 'exact', 'permit2'),
+  kind(radiusTestnet, SBC, 'upto', 'permit2'),
+  kind(baseSepolia, USDC_BASE_SEPOLIA, 'exact', 'eip3009'),
+  kind(baseSepolia, USDC_BASE_SEPOLIA, 'exact', 'permit2'),
+  kind(baseSepolia, USDC_BASE_SEPOLIA, 'upto', 'permit2'),
+  kind(baseSepolia, SBC_BASE_SEPOLIA, 'exact', 'permit2'),
+  kind(baseSepolia, SBC_BASE_SEPOLIA, 'upto', 'permit2'),
+  kind(tempoModerato, OUSD, 'exact', 'permit2'),
+];
+const MAINNET_KINDS = [
+  kind(radiusMainnet, SBC, 'exact', 'eip3009'),
+  kind(radiusMainnet, SBC, 'exact', 'permit2'),
+  kind(radiusMainnet, SBC, 'upto', 'permit2'),
+  kind(baseMainnet, USDC_BASE, 'exact', 'eip3009'),
+  kind(baseMainnet, USDC_BASE, 'exact', 'permit2'),
+  kind(baseMainnet, USDC_BASE, 'upto', 'permit2'),
+  kind(baseMainnet, SBC_BASE, 'exact', 'eip3009'),
+  kind(baseMainnet, SBC_BASE, 'exact', 'permit2'),
+  kind(baseMainnet, SBC_BASE, 'upto', 'permit2'),
+  kind(tempoMainnet, OUSD, 'exact', 'permit2'),
+];
+
+/** Stub both Radius facilitators' `/supported` with those listings. */
+function mockRadiusFacilitators() {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${radiusTestnet.facilitatorUrl}/supported`) return Response.json({ kinds: TESTNET_KINDS, extensions: ['eip2612GasSponsoring'], signers: {} });
+    if (url === `${radiusMainnet.facilitatorUrl}/supported`) return Response.json({ kinds: MAINNET_KINDS, extensions: ['eip2612GasSponsoring'], signers: {} });
+    throw new Error(`unexpected fetch ${url}`);
+  });
+}
+
+/** A facilitator that lists exactly `kinds`. */
+const listing = (kinds: unknown[]) =>
+  ({
+    verify: async () => ({ isValid: true }),
+    settle: async () => ({ success: true, transaction: TX, network: baseSepolia.network }),
+    getSupported: async () => ({ kinds, extensions: [], signers: {} }),
+  }) as unknown as FacilitatorClient;
+
+const unpaid = (options: Partial<RadiusPaymentsOptions>) =>
+  radiusPayments({ payTo: PAY_TO, routes: { 'GET /api/lookup': '0.001' }, ...options })(new Request('http://seller.test/api/lookup'), () => Response.json({ leaked: true }));
+const challengeOf = async (options: Partial<RadiusPaymentsOptions>) => decodePaymentRequiredHeader((await unpaid(options)).headers.get('payment-required')!);
+
+describe('radiusPayments choosing the facilitator kind for its asset', () => {
+  const sbcBaseSepolia = definePaymentNetwork({ chain: baseSepoliaChain, asset: SBC_BASE_SEPOLIA, name: 'base-sepolia-sbc', facilitatorUrl: baseSepolia.facilitatorUrl });
+  const sbcBase = definePaymentNetwork({ chain: baseChain, asset: SBC_BASE, name: 'base-sbc', facilitatorUrl: baseMainnet.facilitatorUrl });
+
+  it("offers a token listed after another one in its own EIP-712 domain, by a transfer method listed for it", async () => {
+    mockRadiusFacilitators();
+    const testnet = await challengeOf({ networks: [sbcBaseSepolia] });
+    expect(testnet.accepts).toHaveLength(1);
+    expect(testnet.accepts[0]).toMatchObject({ network: 'eip155:84532', asset: SBC_BASE_SEPOLIA.address, amount: '1000', extra: { assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' } });
+    expect(testnet.extensions).toHaveProperty('eip2612GasSponsoring');
+    const mainnet = await challengeOf({ networks: [sbcBase] });
+    expect(mainnet.accepts[0]).toMatchObject({ network: 'eip155:8453', asset: SBC_BASE.address, extra: { assetTransferMethod: 'eip3009', name: 'Stable Coin', version: '1' } });
+    expect(mainnet.extensions).toBeUndefined();
+  });
+
+  it('offers every preset as before', async () => {
+    mockRadiusFacilitators();
+    const offers = async (networks: RadiusPaymentsOptions['networks']) => (await challengeOf({ networks })).accepts.map((a) => ({ network: a.network, asset: a.asset, amount: a.amount, extra: a.extra }));
+    expect(await offers(['testnet', 'base-sepolia', 'tempo-moderato'])).toEqual([
+      { network: 'eip155:72344', asset: SBC.address, amount: '1000', extra: { assetTransferMethod: 'eip3009', name: 'Stable Coin', version: '1', paymentFlow: 'upfront' } },
+      { network: 'eip155:84532', asset: USDC_BASE_SEPOLIA.address, amount: '1000', extra: { assetTransferMethod: 'eip3009', name: 'USDC', version: '2', paymentFlow: 'upfront' } },
+      { network: 'eip155:42431', asset: OUSD.address, amount: '1000', extra: { assetTransferMethod: 'permit2', name: 'OpenUSD', version: '1', paymentFlow: 'upfront' } },
+    ]);
+    expect(await offers(['mainnet', 'base', 'tempo'])).toEqual([
+      { network: 'eip155:723487', asset: SBC.address, amount: '1000', extra: { assetTransferMethod: 'eip3009', name: 'Stable Coin', version: '1', paymentFlow: 'upfront' } },
+      { network: 'eip155:8453', asset: USDC_BASE.address, amount: '1000', extra: { assetTransferMethod: 'eip3009', name: 'USD Coin', version: '2', paymentFlow: 'upfront' } },
+      { network: 'eip155:4217', asset: OUSD.address, amount: '1000', extra: { assetTransferMethod: 'permit2', name: 'OpenUSD', version: '1', paymentFlow: 'upfront' } },
+    ]);
+  });
+
+  it('takes the transfer method and gas sponsoring of each network entry', async () => {
+    mockRadiusFacilitators();
+    const forced = await challengeOf({ networks: [{ network: 'testnet', assetTransferMethod: 'permit2' }, 'base-sepolia'] });
+    expect(forced.accepts.map((a) => a.extra)).toMatchObject([
+      { assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' },
+      { assetTransferMethod: 'eip3009', name: 'USDC', version: '2' },
+    ]);
+    expect(forced.extensions).toHaveProperty('eip2612GasSponsoring');
+    // The only Permit2 offer's network opts out, so no offer is left to declare sponsoring for.
+    const optedOut = await challengeOf({ networks: [{ network: 'testnet', assetTransferMethod: 'permit2', gasSponsoring: false }, 'base-sepolia'] });
+    expect(optedOut.extensions).toBeUndefined();
+    // An entry overrides the server-wide setting in the other direction too.
+    const optedIn = await challengeOf({ gasSponsoring: false, networks: [{ network: 'testnet', assetTransferMethod: 'permit2', gasSponsoring: true }, { network: 'base-sepolia', assetTransferMethod: 'permit2' }] });
+    expect(optedIn.accepts.map((a) => a.extra.assetTransferMethod)).toEqual(['permit2', 'permit2']);
+    expect(optedIn.extensions).toHaveProperty('eip2612GasSponsoring');
+  });
+
+  it('fails with the asset, network and method when the facilitator lists no kind for them', async () => {
+    mockRadiusFacilitators();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // SBC on Base Sepolia is listed for Permit2 only.
+    const eip3009Only = [{ network: sbcBaseSepolia, assetTransferMethod: 'eip3009' as const }];
+    const res = await unpaid({ networks: eip3009Only });
+    expect(res.status).toBe(502);
+    const listed = '(it lists "USDC" v2 via eip3009, "USDC" v2 via permit2, "Stable Coin" v1 via permit2)';
+    expect(await res.json()).toEqual({ error: 'facilitator_error', message: `base-sepolia-sbc: facilitator lists no exact kind for SBC ${SBC_BASE_SEPOLIA.address} on eip155:84532 via eip3009 ${listed}` });
+    const [scoped] = radiusFacilitators({ networks: eip3009Only, settle: 'before' });
+    await expect(scoped.getSupported()).rejects.toThrow(`facilitator lists no exact kind for SBC ${SBC_BASE_SEPOLIA.address} on eip155:84532 via eip3009 ${listed}`);
+    // A token the facilitator does not list fails the same way, instead of borrowing another token's kind.
+    const unlisted = definePaymentNetwork({ chain: baseSepoliaChain, asset: { address: '0x00000000000000000000000000000000000000Aa', symbol: 'EURX', decimals: 6, name: 'Euro X', version: '1' }, facilitatorUrl: baseSepolia.facilitatorUrl });
+    const [other] = radiusFacilitators({ networks: [unlisted], settle: 'before' });
+    await expect(other.getSupported()).rejects.toThrow(`facilitator lists no exact kind for EURX 0x00000000000000000000000000000000000000Aa on eip155:84532 ${listed}`);
+    // So does a network the facilitator does not list at all.
+    const elsewhere = definePaymentNetwork({ chain: { ...baseSepoliaChain, id: 31337 }, asset: USDC_BASE_SEPOLIA, name: 'local', facilitatorUrl: baseSepolia.facilitatorUrl });
+    const [none] = radiusFacilitators({ networks: [elsewhere], settle: 'before' });
+    await expect(none.getSupported()).rejects.toThrow(new RegExp(`^facilitator lists no exact kind for USDC ${USDC_BASE_SEPOLIA.address} on eip155:31337$`));
+  });
+
+  it('takes a kind that names no token for any asset', async () => {
+    const wildcard = listing([{ x402Version: 2, scheme: 'exact', network: baseSepolia.network }]);
+    expect((await challengeOf({ networks: [{ network: sbcBaseSepolia, facilitator: wildcard }] })).accepts[0]).toMatchObject({ asset: SBC_BASE_SEPOLIA.address, extra: { assetTransferMethod: 'eip3009', name: 'Stable Coin', version: '1' } });
+    expect((await challengeOf({ networks: [{ network: sbcBaseSepolia, facilitator: wildcard, assetTransferMethod: 'permit2' }] })).accepts[0].extra).toMatchObject({ assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' });
+  });
+
+  it('tells tokens with one EIP-712 domain apart by the address a kind names, and needs the domain to agree too', async () => {
+    // Only the address tells these two apart. One kind names it as `asset`, the other in `extra`.
+    const twin = '0x00000000000000000000000000000000000000Bb';
+    const byAddress = listing([
+      { x402Version: 2, scheme: 'exact', network: baseSepolia.network, asset: twin, extra: { assetTransferMethod: 'eip3009', name: 'Stable Coin', version: '1' } },
+      { x402Version: 2, scheme: 'exact', network: baseSepolia.network, extra: { asset: SBC_BASE_SEPOLIA.address.toLowerCase(), assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' } },
+    ]);
+    expect((await challengeOf({ networks: [{ network: sbcBaseSepolia, facilitator: byAddress }] })).accepts[0].extra).toMatchObject({ assetTransferMethod: 'permit2', name: 'Stable Coin', version: '1' });
+    // The right address with another domain: the network's asset or the facilitator is wrong, and an offer could not be paid.
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const otherDomain = listing([{ x402Version: 2, scheme: 'exact', network: baseSepolia.network, asset: SBC_BASE_SEPOLIA.address, extra: { assetTransferMethod: 'permit2', name: 'Stable Coin', version: '2' } }]);
+    const res = await unpaid({ networks: [{ network: sbcBaseSepolia, facilitator: otherDomain }] });
+    expect(res.status).toBe(502);
+    expect((await res.json()).message).toBe(`base-sepolia-sbc: facilitator lists no exact kind for SBC ${SBC_BASE_SEPOLIA.address} on eip155:84532 (it lists ${SBC_BASE_SEPOLIA.address} "Stable Coin" v2 via permit2)`);
   });
 });
