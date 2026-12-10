@@ -144,6 +144,7 @@ const REFERENCE_SIDEBAR: SidebarItem[] = [
       { text: 'Network and RPC', link: '/reference/network' },
       { text: 'Fees', link: '/reference/fees' },
       { text: 'Contract addresses', link: '/reference/contract-addresses' },
+      { text: 'ML-DSA precompile', link: '/reference/ml-dsa-precompile' },
       { text: 'Ethereum compatibility', link: '/reference/ethereum-compatibility' },
     ],
   },
