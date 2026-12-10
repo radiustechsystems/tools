@@ -5,6 +5,16 @@ Start each release with `## <YYYY-MM-DD> (<build>)`; `###` and `####` headings g
 The text is rendered as MDX: escape `{`, `}` and `<` outside code.
 -->
 
+## 2026-12-10 (fa64eca7)
+
+### Improvements
+
+- EVM contracts can verify ML-DSA signatures through precompiles that follow draft [EIP-8355](https://eips.ethereum.org/EIPS/eip-8355) (excluding specified precompile addresses, see reference for details).
+
+### Bug fixes
+
+- Fixes and stability improvements.
+
 ## 2026-09-28 (099a1b5b)
 
 ### Improvements
