@@ -21,6 +21,8 @@ import type { PaymentNetwork } from '../networks.js';
 export type SettleMode = 'before' | 'after';
 /** 'auto': declare gas sponsoring iff the facilitator's /supported lists it. */
 export type GasSponsoringMode = 'auto' | boolean;
+/** How the payer moves the token: an EIP-3009 authorization, or a Permit2 transfer. */
+export type AssetTransferMethod = 'eip3009' | 'permit2';
 
 export const EIP2612_GAS_SPONSORING = 'eip2612GasSponsoring';
 
@@ -29,8 +31,10 @@ let warnedDefaultSettle = false;
 /**
  * Server-side `exact` scheme for one network: prices in USD or its asset's atomic units, Permit2
  * or EIP-3009 transfer method, no dependency on @x402/evm (the facilitator does all the
- * cryptography). The transfer method is whichever the facilitator lists first for the network,
- * else EIP-3009 (x402's default, and what Base facilitators settle for USDC).
+ * cryptography). The transfer method is `assetTransferMethod` when given, else whichever the
+ * facilitator's kind names, else EIP-3009 (x402's default, and what Base facilitators settle for
+ * USDC). The EIP-712 domain is always the network's own asset's: x402 core hands over the first
+ * kind a facilitator lists for the network, which may be for another token.
  *
  * `settle` picks the payment flow (see `SettleMode`). Omitting it means `'before'`, under which
  * x402 core never calls `/verify`; pass it explicitly, as a server with its own verify, work and
@@ -61,6 +65,7 @@ export class RadiusExactScheme implements SchemeNetworkServer {
     private readonly network: PaymentNetwork,
     settle?: SettleMode,
     private readonly gasSponsoring: GasSponsoringMode = 'auto',
+    private readonly assetTransferMethod?: AssetTransferMethod,
   ) {
     if (settle === undefined && !warnedDefaultSettle) {
       warnedDefaultSettle = true;
@@ -91,9 +96,9 @@ export class RadiusExactScheme implements SchemeNetworkServer {
     return {
       ...paymentRequirements,
       extra: {
-        assetTransferMethod: kindExtra.assetTransferMethod ?? 'eip3009',
-        name: kindExtra.name ?? this.network.asset.name,
-        version: kindExtra.version ?? this.network.asset.version,
+        assetTransferMethod: this.assetTransferMethod ?? kindExtra.assetTransferMethod ?? 'eip3009',
+        name: this.network.asset.name,
+        version: this.network.asset.version,
         ...paymentRequirements.extra,
       },
     };

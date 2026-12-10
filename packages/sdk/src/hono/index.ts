@@ -4,7 +4,7 @@ import type { PaymentReceipt } from '../receipt.js';
 import { RadiusServer, createPaymentHandler, requestOf, type PayTo as ServerPayTo, type RadiusServerOptions, type RouteSpec as ServerRouteSpec, type RouteSpecs } from '../server/index.js';
 
 export { RadiusFacilitatorClient, staticSupported, withUnknownOutcomes, type FacilitatorOptions } from '../server/facilitator.js';
-export { RadiusExactScheme, type GasSponsoringMode, type SettleMode } from '../server/scheme.js';
+export { RadiusExactScheme, type AssetTransferMethod, type GasSponsoringMode, type SettleMode } from '../server/scheme.js';
 export { RadiusServer, createRadiusServer, RequestAdapter, toReceipt, type RadiusServerOptions, type ServerNetwork } from '../server/index.js';
 export { MppPayments, type MppServerOptions } from '../server/mpp.js';
 export { proxyTo } from '../server/proxy.js';

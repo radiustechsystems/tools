@@ -86,7 +86,7 @@ The mainnet facilitator settles on Radius, Base and Tempo, so its response lists
 
 The Radius testnet facilitator (`https://facilitator.testnet.radiustech.xyz/supported`) returns an equivalent response with `"network": "eip155:72344"`.
 
-The Radius facilitators list one `exact` kind per transfer method, `eip3009` first, then `permit2`, and `radius-sdk` offers the first. `assetTransferMethod` is `"erc2612"` for Stablecoin.xyz. The `"eip2612GasSponsoring"` extension applies to the `permit2` kind: the facilitator handles the one-time Permit2 approval gaslessly if the payer hasn't already approved the Permit2 contract. An `eip3009` payment needs no approval, so `radius-sdk` declares the extension only in a 402 that carries a `permit2` offer.
+The Radius facilitators list one `exact` kind per transfer method, `eip3009` first, then `permit2`, and `radius-sdk` offers the first one listed for its network's asset. `assetTransferMethod` is `"erc2612"` for Stablecoin.xyz. The `"eip2612GasSponsoring"` extension applies to the `permit2` kind: the facilitator handles the one-time Permit2 approval gaslessly if the payer hasn't already approved the Permit2 contract. An `eip3009` payment needs no approval, so `radius-sdk` declares the extension only in a 402 that carries a `permit2` offer.
 
 **Example request:**
 

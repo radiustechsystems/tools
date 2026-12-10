@@ -12,16 +12,16 @@ import {
   type RoutesConfig,
 } from '@x402/core/server';
 import type { SettleResponse } from '@x402/core/types';
-import { resolveNetwork, explorerTxUrl, isNetworkId, overridesOf, type Address, type NetworkInput, type NetworkOverrides, type PaymentNetwork } from '../networks.js';
+import { resolveNetwork, explorerTxUrl, isNetworkId, overridesOf, type Address, type NetworkInput, type NetworkOverrides, type PaymentAsset, type PaymentNetwork } from '../networks.js';
 import { resolvePrice, type Price } from '../amounts.js';
 import type { ChargeEvidence, PaymentReceipt } from '../receipt.js';
 import { RadiusFacilitatorClient, withUnknownOutcomes, type FacilitatorOptions } from './facilitator.js';
-import { RadiusExactScheme, type GasSponsoringMode, type SettleMode } from './scheme.js';
+import { RadiusExactScheme, type AssetTransferMethod, type GasSponsoringMode, type SettleMode } from './scheme.js';
 import { requestContext, requestOf } from './adapter.js';
 import { MPP_RECEIPT_HEADER, MppPayments, type MppServerOptions } from './mpp.js';
 
 export { RadiusFacilitatorClient, staticSupported, withUnknownOutcomes, type FacilitatorOptions } from './facilitator.js';
-export { RadiusExactScheme, type GasSponsoringMode, type SettleMode } from './scheme.js';
+export { RadiusExactScheme, type AssetTransferMethod, type GasSponsoringMode, type SettleMode } from './scheme.js';
 export { RequestAdapter, requestContext, requestOf } from './adapter.js';
 export { MppPayments, type MppServerOptions } from './mpp.js';
 export { proxyTo } from './proxy.js';
@@ -61,6 +61,14 @@ export interface ServerNetwork {
   network: NetworkInput;
   /** Defaults to the network's facilitator (a Radius facilitator on every preset); required on a custom network without one. */
   facilitator?: FacilitatorOptions | FacilitatorClient;
+  /**
+   * The transfer method this network's offer names. Default: the first one the facilitator lists
+   * for the network's asset (`eip3009` when its kind names none). The facilitator must list it for
+   * the asset, and the token must support it.
+   */
+  assetTransferMethod?: AssetTransferMethod;
+  /** `gasSponsoring` for this network's offer; defaults to the server's (see `RadiusServerOptions.gasSponsoring`). */
+  gasSponsoring?: GasSponsoringMode;
 }
 
 export interface RadiusServerOptions extends NetworkOverrides {
@@ -144,12 +152,54 @@ function isFacilitatorClient(v: unknown): v is FacilitatorClient {
 /** Kinds reported through a scoped facilitator, so `assertRadiusSupported` can tell whose answer core kept. */
 const radiusKinds = new WeakSet<object>();
 
+type SupportedKind = { extra?: Record<string, unknown> };
+
+const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** The token and transfer method a facilitator kind names; undefined where it names none. */
+function named(kind: SupportedKind): { address?: string; name?: string; version?: string; method?: string } {
+  const extra = kind.extra ?? {};
+  // x402 core's facilitator client drops a kind's top-level `asset`: read it wherever it survives.
+  return { address: text((kind as { asset?: unknown }).asset) ?? text(extra.asset), name: text(extra.name), version: text(extra.version), method: text(extra.assetTransferMethod) };
+}
+
 /**
- * A facilitator that reports only `network`'s kinds. x402 core routes each network to the first
- * facilitator listing it, so without this a facilitator configured for one network (e.g. a
- * multi-chain one for Base) could capture another network that has its own.
+ * True when an offer in `asset` (by `method`, when one is forced) can follow `kind`: whatever the kind
+ * names of its token (address, EIP-712 name and version) and transfer method agrees. A kind that
+ * names no token is for any.
  */
-function scopedTo(network: PaymentNetwork, facilitator: FacilitatorClient, failures: Map<PaymentNetwork, string>): FacilitatorClient {
+function offers(kind: SupportedKind, asset: PaymentAsset, method: AssetTransferMethod | undefined): boolean {
+  const k = named(kind);
+  return (
+    (method === undefined || k.method === undefined || k.method === method) &&
+    (k.address === undefined || k.address.toLowerCase() === asset.address.toLowerCase()) &&
+    (k.name === undefined || k.name === asset.name) &&
+    (k.version === undefined || k.version === asset.version)
+  );
+}
+
+/** Why `network`'s offer cannot be built, naming what the facilitator's `exact` kinds there are for instead. */
+function noKindFor(network: PaymentNetwork, method: AssetTransferMethod | undefined, exact: readonly SupportedKind[]): Error {
+  const listed = exact.map((kind) => {
+    const k = named(kind);
+    const domain = k.name === undefined ? undefined : `"${k.name}"${k.version === undefined ? '' : ` v${k.version}`}`;
+    const token = [k.address, domain].filter(Boolean).join(' ') || 'any token';
+    return k.method === undefined ? token : `${token} via ${k.method}`;
+  });
+  const wanted = `${network.asset.symbol} ${network.asset.address} on ${network.network}${method ? ` via ${method}` : ''}`;
+  return new Error(`facilitator lists no exact kind for ${wanted}${listed.length > 0 ? ` (it lists ${listed.join(', ')})` : ''}`);
+}
+
+/**
+ * A facilitator that reports only `network`'s kinds and, of its `exact` kinds, only those an offer
+ * in the network's asset can follow (see `offers`). x402 core routes each network to the first
+ * facilitator listing it, so without this a facilitator configured for one network (e.g. a
+ * multi-chain one for Base) could capture another network that has its own. Core also builds an
+ * offer from the first `exact` kind listed for the network, so a facilitator that settles several
+ * tokens there would lend the first one's transfer method to the others. Listing no `exact` kind
+ * for the asset is an error: the offer could not settle.
+ */
+function scopedTo(network: PaymentNetwork, facilitator: FacilitatorClient, failures: Map<PaymentNetwork, string>, method?: AssetTransferMethod): FacilitatorClient {
   return {
     verify: (payload, requirements) => facilitator.verify(payload, requirements),
     settle: (payload, requirements) => facilitator.settle(payload, requirements),
@@ -157,7 +207,11 @@ function scopedTo(network: PaymentNetwork, facilitator: FacilitatorClient, failu
       try {
         const supported = await facilitator.getSupported();
         failures.delete(network);
-        const kinds = supported.kinds.filter((k) => k.network === network.network);
+        const listed = supported.kinds.filter((k) => k.network === network.network);
+        const exact = listed.filter((k) => k.scheme === 'exact');
+        const offered = exact.filter((k) => offers(k, network.asset, method));
+        if (offered.length === 0) throw noKindFor(network, method, exact);
+        const kinds = listed.filter((k) => k.scheme !== 'exact' || offered.includes(k));
         for (const kind of kinds) radiusKinds.add(kind);
         return { ...supported, kinds };
       } catch (e) {
@@ -178,8 +232,8 @@ function configureNetworks(options: Pick<RadiusServerOptions, 'network' | 'netwo
   const configured = entries.map((entry, i) => {
     const network = i === 0 ? resolveNetwork(entry.network, overridesOf(options)) : resolveNetwork(entry.network);
     const choice = entry.facilitator ?? (i === 0 ? options.facilitator : undefined);
-    const facilitator = scopedTo(network, withUnknownOutcomes(isFacilitatorClient(choice) ? choice : new RadiusFacilitatorClient(network, choice)), failures);
-    const scheme = new RadiusExactScheme(network, options.settle, options.gasSponsoring ?? 'auto');
+    const facilitator = scopedTo(network, withUnknownOutcomes(isFacilitatorClient(choice) ? choice : new RadiusFacilitatorClient(network, choice)), failures, entry.assetTransferMethod);
+    const scheme = new RadiusExactScheme(network, options.settle, entry.gasSponsoring ?? options.gasSponsoring ?? 'auto', entry.assetTransferMethod);
     return { network, facilitator, scheme };
   });
   const chains = new Set(configured.map((c) => c.network.chainId));
@@ -272,7 +326,7 @@ export class RadiusServer {
     if (options.onSettled) this.onSettled(options.onSettled);
   }
 
-  /** Why some networks' facilitators could not be reached for `/supported`, if any did not answer. @internal */
+  /** Why some networks' facilitators gave no usable `/supported` answer (unreachable, or no kind for the network's asset), if any did not. @internal */
   unsupportedNetworks(): string | undefined {
     if (this.supportedFailures.size === 0) return undefined;
     return [...this.supportedFailures].map(([n, error]) => `${n.name}: ${error}`).join('; ');
