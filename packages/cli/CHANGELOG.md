@@ -1,5 +1,14 @@
 # radius-cli
 
+## 0.9.1
+
+### Patch Changes
+
+- ac61424: `wallet pay` no longer hides a paid response when the seller's receipt fails validation (`invalid_receipt`). It prints the reason and the receipt's transaction hash, prints the response body, and exits `1`; with `--json`, `payment.txHash` and `payment.invalidReceipt` (`{ reason, message }`) report them, so you can check the transaction instead of paying again.
+- Updated dependencies [015d2ec]
+- Updated dependencies [b047f5a]
+  - radius-sdk@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes
