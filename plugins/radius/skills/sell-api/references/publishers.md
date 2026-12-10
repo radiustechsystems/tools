@@ -23,7 +23,7 @@ Wherever it goes, the gate must run **before the cache** (section 4) and charge 
 ```typescript
 import { radiusPayments } from 'radius-sdk/server';
 
-const pay = radiusPayments({ network: 'testnet', payTo: process.env.PAY_TO as `0x${string}`, routes: { 'GET /articles/*': '$0.001', 'HEAD /articles/*': '$0.001' } });
+const pay = radiusPayments({ network: 'testnet', payTo: process.env.PAY_TO as `0x${string}`, routes: { 'GET /articles/*': '$0.001' } });
 
 const AI_AGENT_UA = /GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-User|Claude-SearchBot|PerplexityBot|Perplexity-User|CCBot|Bytespider|Amazonbot|meta-externalagent|Diffbot/i;
 

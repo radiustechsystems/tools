@@ -69,7 +69,6 @@ app.use(radiusPayments({
   facilitator: process.env.RADIUS_FACILITATOR_URL ? { url: process.env.RADIUS_FACILITATOR_URL } : undefined,
   routes: {
     'GET /api/report': { price: '0.001', description: 'Quarterly report', mimeType: 'application/json' },
-    'HEAD /api/report': '0.001',                         // see gotchas: HEAD runs GET handlers
   },
 }));
 app.get('/api/report', (c) => c.json({ report: 'quarterly-sales', paidBy: c.get('radiusPayment')?.payer }));
@@ -128,7 +127,7 @@ Current SDK behavior with mitigations, from the seller evaluation suite: [gotcha
 | --- | --- |
 | `network` omitted | It is Radius **mainnet**. Name `'testnet'` or `'mainnet'`. |
 | Paid handler registered before the middleware | Served free. `app.use(...)` first. |
-| Unpaid `HEAD` on a paid `GET` runs the handler | Add `'HEAD /path'` with the same price, or refuse HEAD. |
+| `radius-sdk` before 0.7.1: an unpaid `HEAD` on a paid `GET` runs the handler | Upgrade: from 0.7.1 the `GET` route charges `HEAD` too. Otherwise add `'HEAD /path'` with the same price. |
 | `'before'` mode and a 404/500 from the handler | Still paid. Validate inputs before charging. In Next and Astro middleware a missing page is paid, and `settle: 'after'` does not help in Next: charge only known pages. |
 | Astro prerendered page | Not gated, and an unguarded middleware writes the 402 into the built HTML. Use `prerender = false` and the guard. |
 | `resource.url` says `localhost` behind a proxy (`next start`, Astro 5) | Rebuild the request from `x-forwarded-host` (Next), set `security.allowedDomains` (Astro 5). |

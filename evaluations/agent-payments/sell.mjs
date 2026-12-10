@@ -1041,12 +1041,12 @@ async function run() {
         // offer (price, asset, recipient, network). The same offer on another URL of the route accepts it.
         const sameOffer = await read(await submit(`${seller.url}/api/y`, await heldPayment(`${seller.url}/api/x`)));
         t.observe(`${kind}.resourceUrlBinding`, sameOffer.status === 200 ? 'not enforced: payment quoted for /api/x unlocked /api/y at the same price' : `enforced (${sameOffer.status})`);
-        // Routers answer HEAD with the GET handler (body stripped), but the x402 route key "GET /api/premium/*" does not
-        // match HEAD, so the paid handler runs unpaid. No body is delivered; the handler's work and headers are.
+        // Routers answer HEAD with the GET handler (body stripped). x402 core 2.29 and later price a HEAD that no route
+        // matches with the GET route for the same path, so "GET /api/premium/*" charges HEAD too and the handler does not run.
         const head = await rawRequest(seller.url, '/api/premium/x', { method: 'HEAD' });
         const headRuns = seller.hitsOf('GET /api/premium/:id') - premiumHitsBefore;
         t.observe(`${kind}.unpaidHead`, { status: head.status, premiumHandlerRuns: headRuns });
-        await t.known(`${at} unpaid HEAD does not run the paid GET handler`, 'x402 route verbs match exactly; HEAD bypasses a paid GET route', () => {
+        await t.check(`${at} unpaid HEAD does not run the paid GET handler`, () => {
           assert.equal(head.status, 402);
           assert.equal(headRuns, 0);
         });

@@ -6,6 +6,11 @@ newest first, as `## <version> (<YYYY-MM-DD>)` with the date it reached `main`. 
 notes (docs.radiustech.xyz/release-notes) are built from this file: write each change's first
 sentence for developers who use the skills.
 
+## 0.2.8 (2026-12-10)
+
+- The `sell-api` skill no longer tells sellers to add a `HEAD` route next to each paid `GET`: from `radius-sdk` 0.7.1 the `GET` route charges an unpaid `HEAD` too. Its gotcha about `HEAD` now covers only versions before 0.7.1, and its examples drop the `HEAD` routes.
+- The `sell-api` skill's networks table gives the Radius facilitators as the defaults for Base and Base Sepolia (from `radius-sdk` 0.8.0), in place of x402.org and "none", and adds the `tempo` and `tempo-moderato` presets (from 0.9.0).
+
 ## 0.2.7 (2026-12-08)
 
 - The `x402` skill's facilitator reference shows that `GET /supported` lists the facilitator's settlement addresses in `signers`, per network, in place of an empty example, and names the `asset` and `upto` fields it returns.
