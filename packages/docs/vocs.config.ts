@@ -12,7 +12,7 @@ const PROJECT_ROOT = findProjectRoot();
 const DOCS_PAGES_DIR = join(PROJECT_ROOT, 'docs', 'pages');
 const SITE_NAME = 'Radius Documentation';
 const SITE_DESCRIPTION =
-  'Developer documentation for the Radius Network - Stablecoin-native EVM with sub-second finality.';
+  'Charge AI agents per request for your API, data or content with the Radius Merchant Console or radius-sdk. Payments are in stablecoins, settled on Radius Network, Base or Tempo.';
 
 type SidebarItem = {
   collapsed?: boolean;
@@ -136,6 +136,7 @@ const REFERENCE_SIDEBAR: SidebarItem[] = [
       { text: 'radius-sdk', link: '/reference/radius-sdk' },
       { text: 'radius-cli', link: '/reference/radius-cli' },
       { text: 'x402 facilitator API', link: '/reference/facilitator-api' },
+      { text: 'Faucet API', link: '/reference/faucet-api' },
     ],
   },
   {
@@ -145,6 +146,7 @@ const REFERENCE_SIDEBAR: SidebarItem[] = [
       { text: 'Network and RPC', link: '/reference/network' },
       { text: 'Fees', link: '/reference/fees' },
       { text: 'Contract addresses', link: '/reference/contract-addresses' },
+      { text: 'ML-DSA precompile', link: '/reference/ml-dsa-precompile' },
       { text: 'Ethereum compatibility', link: '/reference/ethereum-compatibility' },
     ],
   },

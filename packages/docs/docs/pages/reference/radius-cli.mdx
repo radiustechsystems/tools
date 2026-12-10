@@ -150,6 +150,14 @@ radius-cli wallet balance 0x0000000000000000000000000000000000000000 --json
 
 Without `--json`, each asset and the total print on their own line (`SBC:`, `RUSD:`, `Total:`), so you can `grep` one of them. The JSON reports `sbc` and `rusd` separately (with `sbcWei` and `rusdWei`), their sum as `totalUsd`, and `aggregateWei`, the value `eth_getBalance` returns. On Radius `eth_getBalance` already includes {STABLECOIN}; see [The Turnstile and balances](/reference/ethereum-compatibility#the-turnstile-and-balances).
 
+Request a faucet drip for the local account (testnet 0.5 {STABLECOIN}; mainnet 0.01 {STABLECOIN} per day):
+
+```bash
+RADIUS_HOME=.radius radius-cli --network testnet wallet faucet
+```
+
+With `--json`, the output is `{address, network, amount, txHash, explorerUrl}`. See [Faucet API](/reference/faucet-api) for the limits and error codes.
+
 Sign and verify messages:
 
 ```bash
@@ -312,6 +320,8 @@ Without sponsorship, pass `--approve-permit2` (or `-y`) to send a one-time unlim
 ### Output
 
 The response body goes to stdout. Payment confirmation and, with `--include`, status and headers go to stderr. With `--json`, stdout is one object: `{status, headers, body, bodyEncoding, payment}`. `payment.network` is the CAIP-2 network paid on and `payment.protocol` is `x402` or `mpp`.
+
+If the server answers the paid request but its receipt fails the SDK's checks against the offer (`invalid_receipt`: another network, another payer, a malformed transaction, or a wrong amount), the payment may still have settled. The CLI prints the reason and the receipt's transaction hash on stderr, prints the response body as usual, and exits `1`. With `--json`, `payment.paid` is `false`, `payment.txHash` is the receipt's transaction, and `payment.invalidReceipt` is `{reason, message}`. Check the transaction before you pay again.
 
 ## Check a paid endpoint
 

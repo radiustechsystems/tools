@@ -6,6 +6,14 @@ newest first, as `## <version> (<YYYY-MM-DD>)` with the date it reached `main`. 
 notes (docs.radiustech.xyz/release-notes) are built from this file: write each change's first
 sentence for developers who use the skills.
 
+## 0.2.7 (2026-12-08)
+
+- The `x402` skill's facilitator reference shows that `GET /supported` lists the facilitator's settlement addresses in `signers`, per network, in place of an empty example, and names the `asset` and `upto` fields it returns.
+
+## 0.2.6 (2026-12-03)
+
+- The `radius-dev` skill gives Radius finality as under 55 ms at 11M TPS, from the October 2026 benchmark, in place of "~200-500ms typical".
+
 ## 0.2.5 (2026-11-16)
 
 - The `x402` skill says the legacy `cast` flow and `scripts/x402-pay.mjs` sign only a sponsored Permit2 offer, so they cannot pay the EIP-3009 offers that `radius-sdk` sellers on Radius send; use `radius-cli` or `createRadiusFetch()` for those. It also says Permit2 offers come from `upto` and from facilitators that do not offer EIP-3009.

@@ -25,7 +25,7 @@ export interface MppServerOptions {
    * keep it stable across instances that serve the same routes.
    */
   secretKey: string;
-  /** Realm named in challenges. Default: the request's host. */
+  /** Realm named in challenges. Default: the request's host. Characters above U+00FF are refused; use ASCII. */
   realm?: string;
 }
 
@@ -57,6 +57,9 @@ export class MppPayments {
   ) {
     if (typeof options.secretKey !== 'string' || options.secretKey.length < 32) {
       throw new Error('radius-sdk: mpp.secretKey must be at least 32 characters of random data (e.g. `openssl rand -base64 32`)');
+    }
+    if (options.realm !== undefined && /[^\t\x20-\x7e\x80-\xff]/.test(options.realm)) {
+      throw new Error('radius-sdk: mpp.realm must fit in an HTTP header: no line breaks or characters above U+00FF');
     }
   }
 

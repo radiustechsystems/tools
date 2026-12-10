@@ -1,0 +1,105 @@
+---
+title: ML-DSA precompile
+description: Verify ML-DSA (FIPS 204) post-quantum signatures in a contract on Radius, with precompile addresses, input layout, gas costs, and a Solidity example.
+---
+
+# ML-DSA precompile [Verify post-quantum signatures in a contract]
+
+Radius provides a precompile that verifies ML-DSA signatures, the post-quantum signature scheme standardized in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final). Use it to check an ML-DSA signature inside a contract, for example in a smart account that authorizes operations with a post-quantum key.
+
+The interface follows the draft [EIP-8355](https://eips.ethereum.org/EIPS/eip-8355). The addresses are specific to Radius.
+
+## Addresses
+
+Each parameter set has its own address. The address you call selects the parameter set. The addresses are the same on Radius Testnet and Radius Network.
+
+| Parameter set | Address                                      | Public key  | Signature   |
+| ------------- | -------------------------------------------- | ----------- | ----------- |
+| ML-DSA-44     | `0xD848510e37b683F272c9F78d059f04247b5aC376` | 1,312 bytes | 2,420 bytes |
+| ML-DSA-65     | `0x955A26C0040dCE3bab432D7BA987aEE9db98a4DA` | 1,952 bytes | 3,309 bytes |
+| ML-DSA-87     | `0xeC97cF6eE789a751B948eB92758a7cbA929E8F22` | 2,592 bytes | 4,627 bytes |
+
+## Input and output
+
+The input is raw bytes, with no ABI encoding and no function selector:
+
+```text
+public key || signature || message
+```
+
+The precompile splits the input at the fixed widths of the parameter set. Everything after the signature is the message. The public key is the raw FIPS 204 encoding.
+
+The output is one 32-byte word:
+
+| Output | Meaning                                                |
+| ------ | ------------------------------------------------------ |
+| `1`    | The signature is valid for the public key and message. |
+| `0`    | The signature is invalid.                              |
+
+Invalid and malformed input returns `0`. _It does not revert_, so the caller must check the output. The call fails only when the supplied gas is below the cost.
+
+The precompile verifies pure ML-DSA with an empty context string. It does not support HashML-DSA or a non-empty context string.
+
+## Gas cost
+
+The cost is a base amount for the parameter set plus 6 gas per 32-byte word of the message, rounded up.
+
+| Parameter set | Base gas |
+| ------------- | -------- |
+| ML-DSA-44     | 6,500    |
+| ML-DSA-65     | 9,000    |
+| ML-DSA-87     | 13,500   |
+
+:::warning[Gas costs are provisional]
+EIP-8355 is a draft and marks these costs as provisional, so they may change.
+:::
+
+## Call the precompile from Solidity
+
+This library verifies an ML-DSA-65 signature. For another parameter set, change the address and the two lengths.
+
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+library MLDSA65 {
+    address internal constant PRECOMPILE = 0x955A26C0040dCE3bab432D7BA987aEE9db98a4DA;
+    uint256 internal constant PUBLIC_KEY_LENGTH = 1952;
+    uint256 internal constant SIGNATURE_LENGTH = 3309;
+
+    function verify(bytes memory publicKey, bytes memory signature, bytes memory message)
+        internal
+        view
+        returns (bool)
+    {
+        // Check both lengths before concatenating. The precompile splits the
+        // input at fixed widths, so wrong lengths shift the boundaries.
+        if (publicKey.length != PUBLIC_KEY_LENGTH || signature.length != SIGNATURE_LENGTH) {
+            return false;
+        }
+
+        (bool success, bytes memory result) =
+            PRECOMPILE.staticcall(abi.encodePacked(publicKey, signature, message));
+
+        // A call to an address with no precompile succeeds with empty return data.
+        if (!success || result.length != 32) {
+            return false;
+        }
+
+        return abi.decode(result, (uint256)) == 1;
+    }
+}
+```
+
+## Integration notes
+
+- **Require a 32-byte result.** A call to an address with no precompile succeeds and returns no data. Require `success && result.length == 32` before you read the result, so a contract deployed to a network without the precompile rejects every signature instead of accepting one.
+- **Check lengths before you concatenate.** Validate the public key and signature lengths in your contract. Without the check, the same bytes can be split into a different key, signature, and message.
+- **Sign a structured message.** For domain separation, sign a message that binds the signature to your contract and chain, not a bare 32-byte hash. For example, sign the full 66-byte EIP-712 encoding, `0x1901 || domainSeparator || structHash`.
+- **Keep public keys out of storage slots.** An ML-DSA-87 public key is 2,592 bytes, which is expensive to keep in storage. Store the key as contract code and read it with `EXTCODECOPY`, or store only its hash and pass the key in calldata.
+
+## Related pages
+
+- [Contract addresses](/reference/contract-addresses)
+- [Ethereum compatibility](/reference/ethereum-compatibility)
+- [Designed for the internet of tomorrow](/architecture/execution-and-compatibility)

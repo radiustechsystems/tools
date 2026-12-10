@@ -1,5 +1,25 @@
 # radius-cli
 
+## 0.9.1
+
+### Patch Changes
+
+- ac61424: `wallet pay` no longer hides a paid response when the seller's receipt fails validation (`invalid_receipt`). It prints the reason and the receipt's transaction hash, prints the response body, and exits `1`; with `--json`, `payment.txHash` and `payment.invalidReceipt` (`{ reason, message }`) report them, so you can check the transaction instead of paying again.
+- Updated dependencies [015d2ec]
+- Updated dependencies [b047f5a]
+  - radius-sdk@0.10.0
+
+## 0.9.0
+
+### Minor Changes
+
+- a9a6269: Tempo presets. `tempo` (eip155:4217) and `tempo-moderato` (eip155:42431) pay in OUSD, a TIP-20 stablecoin with EIP-2612 permit and no EIP-3009, so payments are Permit2 with gas sponsoring, settled by the Radius facilitators. `PaymentNetwork.nativeBalance` says whether `eth_getBalance` means anything on a chain (false on Tempo, which has no native coin), and `wallet balance` now shows the configured network's payment asset and, where there is one, its native coin, instead of SBC and RUSD on every network.
+
+### Patch Changes
+
+- Updated dependencies [a9a6269]
+  - radius-sdk@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes

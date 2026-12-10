@@ -1,6 +1,6 @@
 {
   "name": "radius-sdk",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "description": "Accept and make Radius payments over x402 v2 — any web-standard runtime, Hono, or the upstream x402 framework adapters",
   "type": "module",
   "license": "MIT",
@@ -80,7 +80,7 @@
     "@x402/express": "2.29.0",
     "express": "^5.3.0",
     "hono": "^4.13.7",
-    "mppx": "0.13.4",
+    "mppx": "0.22.10",
     "typescript": "^5.9.0",
     "viem": "^2.48.11",
     "vitest": "^3.2.0",

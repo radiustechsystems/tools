@@ -62,9 +62,15 @@ describe('MPP wire format against mppx', () => {
     const fields = { realm: 'seller.test', method: 'evm', intent: 'charge', request: REQUEST, requestEncoded: encodeRequest(REQUEST), expires: '2030-01-01T00:00:00.000Z', description: 'A “quoted” lookup' };
     const id = await mppChallengeId(SECRET, fields);
     expect(id).toBe(mppxChallenge().id);
-    const back = Challenge.deserialize(serializeMppChallenge({ id, ...fields }));
-    expect(back).toMatchObject({ id, realm: 'seller.test', request: REQUEST, description: 'A “quoted” lookup' });
+    const header = serializeMppChallenge({ id, ...fields });
+    expect(header).toBe(Challenge.serialize(mppxChallenge()));
+    // Both escape the description's curly quotes as \uXXXX; mppx reads a backslash as a quoted-pair and shows the escape text.
+    const back = Challenge.deserialize(header);
+    expect(back).toMatchObject({ id, realm: 'seller.test', request: REQUEST, description: 'A u201cquotedu201d lookup' });
     expect(Challenge.verify(back, { secretKey: SECRET })).toBe(true);
+    // Only the display-only description may be escaped: a bound value above U+00FF cannot round-trip.
+    expect(() => serializeMppChallenge({ id, ...fields, realm: 'café—shop' })).toThrow(/realm.*U\+00FF/);
+    expect(serializeMppChallenge({ id, ...fields, realm: 'café', description: undefined })).toBe(Challenge.serialize({ ...mppxChallenge(), id, realm: 'café', description: undefined }));
     // opaque and digest are bound too.
     const withOpaque = { ...fields, opaque: 'b3BhcXVl', digest: 'sha-256=abc' };
     expect(await mppChallengeId(SECRET, withOpaque)).toBe(mppxChallenge({ opaque: 'b3BhcXVl', digest: 'sha-256=abc' }).id);

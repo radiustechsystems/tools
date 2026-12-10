@@ -260,8 +260,22 @@ const receipt = getPaymentReceipt(res, payFetch.network);   // { success, transa
   402 names), plus x402 v1 `exact` (EIP-3009, challenge in the JSON body, payment in `X-PAYMENT`).
   The offer passed to `onPaymentRequired` says which (`offer.scheme`, `offer.x402Version`). For
   `upto`, `offer.amount` and `maxPerRequest` are about the authorised maximum; the receipt carries
-  the amount actually charged, which is validated against the signed maximum (`invalid_receipt`
-  otherwise). The Radius facilitator does not advertise `upto` yet, so it is unit-tested only.
+  the amount the facilitator reports it charged, which must not exceed the signed maximum
+  (`invalid_receipt` otherwise). A successful `upto` receipt without an amount leaves `amount`
+  unset (`receipt.charge.evidence: 'incomplete'`) instead of assuming the maximum. The Radius
+  facilitator does not advertise `upto` yet, so it is unit-tested only.
+- Receipts are checked against the offer before `onPaid`: network (a Radius receipt cannot satisfy
+  a Base offer), payer, transaction format and the scheme's amount rules; a mismatch throws
+  `invalid_receipt` with `details.reason` and the unread `details.response` (after a redirect,
+  the followed response that holds the paid content). `receipt.charge`
+  separates the authorised maximum (`authorized`) from the reported charge (`reported`), and
+  `receipt.asset` / `receipt.decimals` name the token. A receipt is the server's report, not proof:
+  `payFetch.reconcilePayment(receipt, offer)` (or `reconcilePayment` from `radius-sdk/client`)
+  checks the token, payer, recipient and amount on chain and returns `confirmed`, `no_charge`,
+  `mismatch`, `reverted`, or `unresolved` when the evidence is not available yet. For EIP-3009 it
+  also requires the token's `AuthorizationUsed` event for the signed nonce (`receipt.authorization`),
+  so an earlier identical payment cannot stand in for this one (`authorization_not_used`); Permit2
+  has no such event, so there a matching transfer is all it checks.
 - Redirects: `fetch` follows them before the 402 (its limit of 20) and the request is paid at the final URL
   (`response.url`), with the price cap and `onPaymentRequired` applied to that offer. For GET and HEAD that
   is all there is to it. POST and other methods are where x402 clients diverge (`@x402/fetch` and
@@ -576,8 +590,10 @@ Radius over x402 ([above](#add-radius-to-an-x402-server-you-already-run)), or ad
 offers both; the protocol picked first, then networks in your order, except that a network your
 balance covers beats an unfunded one whichever protocol offers it. `offer.protocol` says which
 one an offer came from (an MPP offer carries its `challenge`), and receipts carry `protocol` too.
-The credential goes in `Authorization`, so a request that already sends its own `Authorization`
-header is not paid over MPP. MPP payments need no approval and no gas.
+The credential goes in `Authorization`, or in `Payment-Authorization` when the challenge selects
+it, so a request that already sends its own `Authorization` header is paid over MPP only by a
+server that selects `Payment-Authorization`. A challenge naming any other header is skipped. MPP
+payments need no approval and no gas.
 
 **Sellers** opt in per server:
 
@@ -593,7 +609,7 @@ const pay = radiusPayments({
 Every 402 then also carries an MPP challenge per network, mirroring the x402 offers (same price,
 asset, recipient and expiry). A credential is checked without stored state, its challenge id
 being an HMAC of the challenge's parameters under `secretKey`, so every instance serving the same
-routes needs the same key. The check covers the realm (`mpp.realm`, default the request's host),
+routes needs the same key. The check covers the realm (`mpp.realm`, default the request's host; it must not contain characters above U+00FF),
 expiry, the route's current price, and the authorization's nonce, which is bound to the challenge;
 the facilitator then verifies and settles it as an x402 `exact` EIP-3009 payment, before or after
 the handler as `settle` says. The handler's `payment` and `onSettled` receive the receipt with

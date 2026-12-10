@@ -9,6 +9,7 @@ import {
   type ApprovalRequest,
   type PaymentOffer,
   type PaymentProtocol,
+  type InvalidReceiptDetails,
   type PaymentReceipt,
   type PaymentRejectedDetails,
 } from 'radius-sdk/client';
@@ -57,6 +58,11 @@ interface PaymentSummary {
   payer?: string;
   /** Owner-locked budget left after this payment, when the wallet proxy enforces one. */
   budget?: { grantId: string; remainingUsd: string };
+  /**
+   * Set when the server answered the paid request but its receipt failed the SDK's checks against
+   * the offer (`invalid_receipt`): the payment may have settled. Check `txHash` before paying again.
+   */
+  invalidReceipt?: { reason: string; message: string };
 }
 
 export function registerWalletPay(wallet: Command): void {
@@ -293,6 +299,7 @@ async function runPay(
       payer: account.address,
       challengeBody: initial.body,
       json: !!opts.json,
+      include: !!subOpts.include,
     });
     return;
   }
@@ -360,7 +367,7 @@ function summarize(
   };
 }
 
-interface ErrorContext {
+export interface ErrorContext {
   refusal: Refusal | undefined;
   offer: PaymentOffer | undefined;
   networks: readonly PaymentNetwork[];
@@ -368,10 +375,12 @@ interface ErrorContext {
   /** Body of the server's first 402, for the preview on an unusable challenge. */
   challengeBody: Uint8Array;
   json: boolean;
+  /** `--include`: print the response status and headers. */
+  include?: boolean;
 }
 
 /** Print a payment failure the way the CLI always has, and return the exit code. */
-async function reportPaymentError(e: RadiusPaymentError, ctx: ErrorContext): Promise<number> {
+export async function reportPaymentError(e: RadiusPaymentError, ctx: ErrorContext): Promise<number> {
   const { refusal, offer, networks, payer, json } = ctx;
   const err = process.stderr;
   switch (e.code) {
@@ -405,6 +414,28 @@ async function reportPaymentError(e: RadiusPaymentError, ctx: ErrorContext): Pro
       err.write(safeBodyPreview(rejected.body));
       if (json && offer) {
         console.log(jsonStringify(envelope(rejected, summarize(offer, undefined, 402, payer))));
+      }
+      return 1;
+    }
+    case 'invalid_receipt': {
+      // The server answered the paid request, but its receipt does not match the offer (network,
+      // payer, transaction format or amount). The payment may have settled: show the transaction and
+      // the content paid for, so the user can check it instead of paying again.
+      const detail = (e.details ?? {}) as Partial<InvalidReceiptDetails>;
+      const tx = detail.receipt?.transaction || undefined;
+      err.write(`pay: the payment may have settled, but the server's receipt failed validation (${detail.reason ?? 'invalid'}): ${e.message}\n`);
+      err.write(tx ? `pay: transaction ${tx}${detail.receipt?.explorerUrl ? ` (${detail.receipt.explorerUrl})` : ''}; check it before paying again.\n` : 'pay: the receipt names no transaction; check your balance before paying again.\n');
+      const summary = offer ? { ...summarize(offer, undefined, 0, payer), txHash: tx, invalidReceipt: { reason: String(detail.reason ?? 'invalid'), message: e.message } } : null;
+      if (detail.response) {
+        const content: HttpResponse = {
+          status: detail.response.status,
+          headers: detail.response.headers,
+          body: await readCappedBody(detail.response),
+          contentType: detail.response.headers.get('content-type'),
+        };
+        emit(content, summary, json, !!ctx.include);
+      } else if (json && summary) {
+        console.log(jsonStringify({ payment: summary }));
       }
       return 1;
     }

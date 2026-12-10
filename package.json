@@ -29,7 +29,7 @@
       "workerd"
     ],
     "overrides": {
-      "mppx>viem": "2.57.1"
+      "mppx>viem": "2.58.10"
     }
   },
   "devDependencies": {
