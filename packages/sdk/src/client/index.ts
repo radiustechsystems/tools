@@ -299,6 +299,15 @@ function exactV1Scheme(exact: ExactEvmScheme, network: PaymentNetwork): SchemeNe
   };
 }
 
+/**
+ * The header an MPP credential goes in: `Authorization` by default, `Payment-Authorization` when the
+ * challenge selects it, and undefined for any other header, which draft-httpauth-payment-01 forbids.
+ */
+function mppCredentialHeader(c: MppChallenge): 'Authorization' | 'Payment-Authorization' | undefined {
+  if (c.header === undefined || /^authorization$/i.test(c.header)) return 'Authorization';
+  return /^payment-authorization$/i.test(c.header) ? 'Payment-Authorization' : undefined;
+}
+
 /** The authorization inside an x402 payload (`exact` EIP-3009 or Permit2, `upto` Permit2), if its shape is known. */
 function authorizationOf(payload: unknown): PaymentAuthorization | undefined {
   const p = (payload ?? {}) as { authorization?: Record<string, unknown>; permit2Authorization?: Record<string, unknown> };
@@ -656,16 +665,19 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
   /**
    * The payable MPP challenges, best first: networks in the client's order, server order within each.
    * Only `evm` charges in the network's asset, authorizable by EIP-3009, are payable. The credential
-   * only ever goes in `Authorization`: a challenge naming another header is skipped (a server must
-   * not steer a signed payment into `Cookie` or a forbidden header), and so is every challenge when
-   * the request already carries its own `Authorization`, which is never overwritten.
+   * goes in `Authorization`, or in `Payment-Authorization` when the challenge selects it; a challenge
+   * naming any other header is skipped (a server must not steer a signed payment into `Cookie` or a
+   * forbidden header), and so is one whose header the request already sets, which is never overwritten.
    */
   const mppCandidates = (challenges: MppChallenge[], request: Request): Candidate[] => {
-    const usable = challenges.filter((c) => (c.header === undefined || c.header.toLowerCase() === 'authorization') && !request.headers.has('authorization'));
+    const usable = challenges.filter((c) => {
+      const header = mppCredentialHeader(c);
+      return header !== undefined && !request.headers.has(header);
+    });
     const charges = usable.filter((c) => c.method === MPP_METHOD && c.intent === MPP_INTENT);
     if (charges.length === 0) {
       const offered = [...new Set(challenges.map((c) => `${c.method}/${c.intent}`))].join(', ');
-      const why = usable.length < challenges.length ? ' (challenges are skipped when the request already sets Authorization, or name another credential header)' : '';
+      const why = usable.length < challenges.length ? ' (challenges are skipped when the request already sets their credential header, or name one other than Authorization or Payment-Authorization)' : '';
       throw new RadiusPaymentError('no_compatible_offer', `Server offers MPP ${offered}; this client pays MPP evm/charge${why}`, challenges);
     }
     const detailsOf = (c: MppChallenge) => (c.request.methodDetails ?? {}) as { chainId?: unknown; credentialTypes?: unknown; splits?: unknown };
@@ -738,7 +750,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       message: { from, to, value: BigInt(offer.amount), validAfter: 0n, validBefore: BigInt(validBefore), nonce },
     } as Parameters<ClientEvmSigner['signTypedData']>[0]);
     const payload = { type: 'authorization' as const, from, to, value: offer.amount, validAfter: '0', validBefore: String(validBefore), nonce, signature };
-    return ['Authorization', serializeMppCredential(c, payload, mppSource(chainId, from)), { kind: 'eip3009', from, nonce }];
+    return [mppCredentialHeader(c)!, serializeMppCredential(c, payload, mppSource(chainId, from)), { kind: 'eip3009', from, nonce }];
   };
 
   /**
@@ -851,7 +863,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
 
   const paidFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
-    if (request.headers.has('payment-signature') || request.headers.has('x-payment') || /^payment\s/i.test(request.headers.get('authorization') ?? '')) {
+    if (request.headers.has('payment-signature') || request.headers.has('x-payment') || request.headers.has('payment-authorization') || /^payment\s/i.test(request.headers.get('authorization') ?? '')) {
       return baseFetch(request);
     }
     // The paid retry never follows redirects: a 3xx must not carry the payment header to another origin.

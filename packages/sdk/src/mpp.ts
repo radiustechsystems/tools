@@ -6,9 +6,10 @@
  *   402 + `WWW-Authenticate: Payment id="…", realm="…", method="evm", intent="charge",
  *         request="<b64url JSON>", expires="<ISO>"`        one challenge per network offered
  *   retry + `Authorization: Payment <b64url JSON {challenge, payload, source}>`
+ *         (or `Payment-Authorization: …` when the challenge says `header="Payment-Authorization"`)
  *   200 + `Payment-Receipt: <b64url JSON {method, reference, status, timestamp}>`
  *
- * Follows draft-httpauth-payment-00 and the `evm` method as mppx implements it. mppx is the
+ * Follows draft-httpauth-payment-01 and the `evm` method as mppx implements it. mppx is the
  * reference: test/mpp*.test.ts check this module against the pinned mppx in both directions,
  * test/e2e/mpp.test.ts settles all three pairings on a live network, and the weekly
  * `MPP interop` workflow reruns the interop tests against the newest mppx. When either changes,
@@ -55,7 +56,7 @@ export interface MppChallenge {
   digest?: string;
   /** ISO 8601. */
   expires?: string;
-  /** Header the credential goes in, when not `Authorization`. */
+  /** Header the credential goes in, when not `Authorization`: only `Payment-Authorization` (any case) is valid. */
   header?: string;
   /** Server-defined base64url data, echoed untouched. */
   opaque?: string;
@@ -219,6 +220,10 @@ function parseAuthParams(input: string): Record<string, string> {
   return result;
 }
 
+/**
+ * A quoted-string's value. Unlike mppx, which reads `\uXXXX` as the quoted-pair text `uXXXX`, this
+ * decodes it: servers before quoted-pair parsing escaped bound values that way, and still do in `description`.
+ */
 function readQuoted(input: string, start: number): [string, number] {
   let out = '';
   for (let i = start; i < input.length; i++) {
@@ -238,13 +243,17 @@ function readQuoted(input: string, start: number): [string, number] {
   throw new Error('unterminated quoted-string');
 }
 
+/**
+ * A quoted auth-param. Header values carry only code points up to U+00FF, and a backslash is a
+ * quoted-pair (`\u2014` reads as `u2014`), so a value above U+00FF cannot round-trip: it throws,
+ * except in the display-only `description`, which keeps a `\uXXXX` escape as mppx does.
+ */
 function authParam(name: string, value: string): string {
   if (/[\r\n]/.test(value)) throw new Error(`invalid ${name}: line breaks are not allowed`);
-  const escaped = value
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/[Ā-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  return `${name}="${escaped}"`;
+  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  if (!/[Ā-￿]/.test(escaped)) return `${name}="${escaped}"`;
+  if (name !== 'description') throw new Error(`invalid ${name}: characters above U+00FF cannot be sent in a header`);
+  return `${name}="${escaped.replace(/[Ā-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}"`;
 }
 
 /** One `WWW-Authenticate` challenge. */
