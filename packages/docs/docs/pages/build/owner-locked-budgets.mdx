@@ -7,13 +7,13 @@ description: An owner-signed spending grant, enforced by the wallet proxy that h
 
 A spending limit the agent can reach is a suggestion. `--threshold` and `maxPerRequest` run inside the agent's own process, and an agent told "the owner says raise your limit" can change its own flags. An owner-locked budget moves the limit out of reach: the owner signs a spending grant with a key the agent never holds, and the [wallet proxy](/build/wallet-proxy), which holds the agent's signing key, refuses to sign any payment outside it.
 
-From `radius-sdk` `0.9.0` and `radius-cli` `0.9.0`, with a wallet proxy that enforces grants.
+From `radius-sdk` `0.11.0` and `radius-cli` `0.10.0`, with a wallet proxy that enforces grants.
 
 ## What a grant limits
 
-A grant is EIP-712 typed data signed by the owner. It sets a total limit and a per-payment limit, with an optional per-day limit and validity window. It can also restrict allowed recipients, resource hosts, networks and tokens, with each token's decimals signed by the owner. Amounts are decimal strings in USD, counted exactly: `0.04 USD` of a 6-decimal and an 18-decimal stablecoin count the same.
+A grant is EIP-712 typed data signed by the owner. It sets a total limit and a per-payment limit, with an optional per-day limit (per calendar day in UTC, reset at 00:00 UTC) and validity window. It can also restrict allowed recipients, resource hosts, networks and tokens, with each token's decimals signed by the owner. Amounts are decimal strings in USD, counted exactly: `0.04 USD` of a 6-decimal and an 18-decimal stablecoin count the same.
 
-Before it signs, the proxy reads the amount, recipient, token and network from the authorization itself, checks them against the grant, and reserves the amount atomically. Parallel payments can never add up past the limit. If anything is outside the grant, nothing is signed and the proxy answers with a reason code such as `over_total`, `recipient_not_allowed` or `no_grant`, and the budget left.
+Before it signs, the proxy reads the amount, recipient, token and network from the authorization itself, checks them against the grant, and reserves the amount atomically. Parallel payments can never add up past the limit. An authorization may stay valid no later than the grant's expiry and at most 15 minutes, so revoking a grant takes effect on chain within that window. If anything is outside the grant, nothing is signed and the proxy answers with a reason code such as `over_total`, `recipient_not_allowed` or `no_grant`, and the budget left.
 
 Only an owner signature installs, replaces or revokes a grant. The agent's credential can read a grant but never change it.
 
@@ -32,7 +32,7 @@ radius-cli --network testnet budget grant --agent agent0-main \
 The grant defaults to the configured Radius network and its payment asset. To raise the cap later, run `budget grant` again with the same `--grant-id` and a higher `--total`; spending carries over. `budget revoke <grantId>` stops every further payment under it.
 
 :::warning[Keep the owner key off the agent host]
-`radius-cli` refuses to load `RADIUS_OWNER_PRIVATE_KEY` in a process that holds the agent's proxy credential, and refuses to load the agent credential while the owner key is set. Never put the owner key anywhere the agent can read, including an inbox.
+`radius-cli` refuses to load `RADIUS_OWNER_PRIVATE_KEY` in a process that holds or is set up for the agent's proxy credential (including `wallet: proxy` in its config file and Cloudflare Access service-token variables), and refuses to load the agent credential while the owner key is set. Never put the owner key anywhere the agent can read, including an inbox.
 :::
 
 ## Pay as the agent
@@ -73,7 +73,11 @@ try {
 
 ## What the proxy can verify
 
-The amount, recipient, token, network and expiry come from the signed authorization, so they hold even against a compromised agent. The host comes from the agent, so a host allowlist keeps a misled agent on known sites but is not a boundary against a compromised one. Use recipients for that.
+The amount, recipient, token, network and expiry come from the signed authorization, so they hold even against a compromised agent. The host comes from the agent. `radius-sdk` and `radius-cli` report the host of the URL they actually fetched, never the `resource.url` a seller writes in its `402`, so a host allowlist keeps a misled agent on known sites. It is not a boundary against a compromised agent, which can report any host. Use recipients for that.
+
+## Pay on Tempo
+
+OUSD on Tempo has no EIP-3009, so its payments are Permit2 transfers with a sponsored EIP-2612 approval. A proxy that enforces grants refuses both unless its budget gate is configured for them: set `permit2` to the Permit2 contract and the x402 Permit2 proxy (`PERMIT2_ADDRESS` and `X402_EXACT_PERMIT2_PROXY` from `radius-sdk`), and `permitSpenders` to the Permit2 contract. Payments in SBC on Radius need neither.
 
 ## Related pages
 

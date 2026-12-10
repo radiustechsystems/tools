@@ -26,6 +26,7 @@ import {
   TOKEN6,
   baseGrant,
   eip3009,
+  fixtureClock,
   intruder,
   owner,
   permit2,
@@ -41,7 +42,8 @@ const PERMIT2 = { contracts: ['0x000000000000000000000000000000000000a002'], spe
 
 function setup(grantOverrides: Partial<SpendingGrant> = {}, gateOverrides: { assetDecimals?: Record<string, number>; permitSpenders?: string[]; permit2?: typeof PERMIT2 } = {}) {
   const store = new MemoryBudgetStore();
-  const clock = { now: START };
+  const clock = fixtureClock;
+  clock.now = START;
   const gate = createBudgetGate({
     store,
     domain: DOMAIN,
@@ -259,7 +261,9 @@ describe('grant security', () => {
     await install({ notBefore: START + 10, expiresAt: START + 100 });
     expect(await pay(eip3009(cents(1)))).toMatchObject({ reason: 'grant_not_yet_valid' });
     clock.now = START + 50;
-    expect((await pay(eip3009(cents(1)))).allow).toBe(true);
+    // An authorization may not outlive the grant: valid until its expiry at most.
+    expect(await pay(eip3009(cents(1), { validBefore: START + 101 }))).toMatchObject({ allow: false, reason: 'validity_too_long' });
+    expect((await pay(eip3009(cents(1), { validBefore: START + 100 }))).allow).toBe(true);
     clock.now = START + 100;
     expect(await pay(eip3009(cents(1)))).toMatchObject({ reason: 'grant_expired' });
 
@@ -513,3 +517,72 @@ describe('second bug hunt regressions', () => {
   });
 });
 
+
+describe('review fixes', () => {
+  const PERMIT_SPENDER = '0x000000000000000000000000000000000000a002';
+  const permit = (token: `0x${string}` = TOKEN6) => ({
+    domain: { name: 'Test USD', version: '1', chainId: 999001, verifyingContract: token },
+    types: { Permit: [{ name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' }] },
+    primaryType: 'Permit',
+    message: { owner: wallet.address, spender: PERMIT_SPENDER, value: 2n ** 256n - 1n, nonce: 0n, deadline: 1n },
+  });
+
+  it('an authorization valid past the grant expiry or the maximum window is refused', async () => {
+    const { install, pay } = setup();
+    await install({ expiresAt: START + 3600 });
+    expect(await pay(eip3009(cents(1), { validBefore: 2 ** 53 }))).toMatchObject({ allow: false, reason: 'validity_too_long' });
+    expect(await pay(permit2(cents(1), { deadline: START + 3601 }))).toMatchObject({ allow: false, reason: 'validity_too_long' });
+    // Without an expiry, 900 seconds from now is the limit.
+    const s2 = setup();
+    await s2.install();
+    expect(await s2.pay(eip3009(cents(1), { validBefore: START + 901 }))).toMatchObject({ allow: false, reason: 'validity_too_long' });
+    expect((await s2.pay(eip3009(cents(1), { validBefore: START + 900 }))).allow).toBe(true);
+  });
+
+  it('every reservation can be released once its authorization has expired', async () => {
+    const { install, pay, gate, clock, store } = setup();
+    await install();
+    for (let i = 0; i < 3; i++) expect((await pay(eip3009(cents(4)))).allow).toBe(true);
+    clock.now = START + 901;
+    const r = await gate.releaseExpired(async () => false);
+    expect(r.released).toHaveLength(3);
+    expect(Object.values(store.ledger.state.reservations).every((x) => x.status === 'released')).toBe(true);
+  });
+
+  it('a zero-value payment is refused and leaves no ledger entry', async () => {
+    const { install, pay, store } = setup();
+    await install();
+    expect(await pay(eip3009(0n))).toMatchObject({ allow: false, reason: 'amount_zero' });
+    expect(await pay(permit2(0n))).toMatchObject({ allow: false, reason: 'amount_zero' });
+    expect(Object.keys(store.ledger.state.reservations)).toHaveLength(0);
+    expect(Object.keys(store.ledger.state.results)).toHaveLength(0);
+  });
+
+  it('a permit is checked against the grant first: no grant, a revoked grant or another token refuses', async () => {
+    const { install, gate } = setup({}, { permitSpenders: [PERMIT_SPENDER] });
+    const ask = (typedData: ReturnType<typeof permit>) => gate.authorizeTypedData({ agent: AGENT, wallet: wallet.address, typedData });
+    expect(await ask(permit())).toMatchObject({ allow: false, reason: 'no_grant' });
+    await install();
+    expect((await ask(permit())).allow).toBe(true);
+    expect(await ask(permit('0x00000000000000000000000000000000000b0bad'))).toMatchObject({ allow: false, reason: 'asset_not_allowed' });
+    expect((await gate.revokeGrant(await signRevocation({ grantId: 'g-1', owner: owner.address, revokedAt: START }))).ok).toBe(true);
+    expect(await ask(permit())).toMatchObject({ allow: false, reason: 'grant_revoked' });
+  });
+
+  it('ids that name Object.prototype members are plain unknown ids', async () => {
+    const { gate, store, pay, install } = setup();
+    for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(await gate.readGrant(id)).toBeUndefined();
+      expect(await gate.revokeGrant(await signRevocation({ grantId: id, owner: owner.address, revokedAt: START }))).toMatchObject({ ok: false, reason: 'not_found' });
+      expect(await gate.commit(id, AGENT)).toBeUndefined();
+      expect(await gate.finishSigning(id, true)).toBe(false);
+    }
+    expect(await gate.activeGrant('constructor')).toBeUndefined();
+    await install();
+    // A reservation id of __proto__ is stored as data, never as a prototype.
+    expect((await pay(eip3009(cents(1)), { reservationId: '__proto__' })).allow).toBe(true);
+    expect(Object.getPrototypeOf(store.ledger.state.reservations)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(store.ledger.state.results)).toBe(Object.prototype);
+    expect(JSON.parse(JSON.stringify(store.ledger.state)).reservations.__proto__.reservationId).toBe('__proto__');
+  });
+});

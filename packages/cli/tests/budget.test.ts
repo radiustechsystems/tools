@@ -4,7 +4,7 @@
  * and the RPC are stubs on the global fetch. No network, no funded wallet.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -19,7 +19,7 @@ process.env.RADIUS_HOME = mkdtempSync(join(tmpdir(), 'radius-cli-budget-'));
 const { registerWallet } = await import('../src/commands/wallet.js');
 const { registerBudget, setBudgetFetch } = await import('../src/commands/budget.js');
 const { resetProxySigner, requireAccount } = await import('../src/lib/account.js');
-const { resolveConfig } = await import('../src/lib/config.js');
+const { configPath, resolveConfig } = await import('../src/lib/config.js');
 
 const RPC = 'http://rpc.test';
 const NETWORK = resolveNetwork('testnet', { rpcUrl: RPC });
@@ -132,6 +132,36 @@ describe('radius-cli budget', () => {
     vi.stubEnv('RADIUS_WALLET_PROXY_AGENT_TOKEN', AGENT_TOKEN);
     await expect(run('budget', 'revoke', 'g-cli')).rejects.toThrow(/refusing to load the owner key/);
     expect(proxy.calls.filter((c: { path: string }) => c.path.startsWith('/grants'))).toHaveLength(0);
+  });
+
+  it('a Cloudflare Access credential, or wallet: proxy in the config file, also keeps the owner key out', async () => {
+    ownerEnv();
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'id');
+    await expect(run(...grantArgs)).rejects.toThrow(/refusing to load the owner key.*CF_ACCESS_CLIENT_ID/);
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', '');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'secret');
+    await expect(run(...grantArgs)).rejects.toThrow(/CF_ACCESS_CLIENT_SECRET/);
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', '');
+    writeFileSync(configPath(), JSON.stringify({ wallet: 'proxy' }));
+    try {
+      vi.stubEnv('RADIUS_WALLET', 'keystore');
+      await expect(run(...grantArgs)).rejects.toThrow(/wallet: proxy in /);
+    } finally {
+      rmSync(configPath(), { force: true });
+    }
+    expect(proxy.calls.filter((c: { path: string }) => c.path.startsWith('/grants'))).toHaveLength(0);
+  });
+
+  it('a dry-run update reads the installed grant, so its output keeps the allowlists', async () => {
+    ownerEnv();
+    await run(...grantArgs);
+    out = [];
+    await run('budget', 'grant', '--grant-id', 'g-cli', '--total', '0.20', '--dry-run');
+    const printed = JSON.parse(out.join('\n')) as { grant: budget.SpendingGrant };
+    expect(printed.grant).toMatchObject({ totalLimit: '0.20', perPaymentLimit: '0.05', allow: { hosts: ['api.seller.test'] } });
+    expect(printed.grant.allow.payTo.map((p) => p.toLowerCase())).toEqual([SELLER]);
+    // Nothing was installed by the dry run.
+    expect((await proxy.gate.readGrant('g-cli'))?.grant.totalLimit).toBe('0.10');
   });
 
   it('refuses to load the agent credential while RADIUS_OWNER_PRIVATE_KEY is set', async () => {

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { getAddress, isAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { grantReadTypedData, grantTypedData, revocationTypedData, validateGrant, type BudgetDomainConfig, type GrantAsset, type SpendingGrant } from 'radius-sdk/budget';
-import { activeProxySigner, hasAgentCredential, OWNER_KEY_ENV } from '../lib/account.js';
+import { activeProxySigner, agentCredentialSources, OWNER_KEY_ENV } from '../lib/account.js';
 import { radiusNetwork, resolveConfig } from '../lib/config.js';
 import { jsonStringify } from '../lib/format.js';
 import type { GlobalOptions, ResolvedConfig } from '../types.js';
@@ -70,15 +70,16 @@ export function registerBudget(program: Command): void {
     .option('--external-signer <command>', 'sign with an external command: typed data JSON on stdin, signature on stdout')
     .option('--owner <address>', 'owner address (required with --external-signer)')
     .option('--proxy-url <url>', 'wallet proxy URL (default RADIUS_WALLET_PROXY_URL)')
-    .option('--dry-run', 'print the signed grant without installing it')
+    .option('--dry-run', 'print the signed grant without installing it (with --grant-id, the installed grant is still read)')
     .action(async (subOpts: GrantOptions, cmd) => {
       const opts = cmd.optsWithGlobals() as GlobalOptions;
       const cfg = resolveConfig(opts);
       const signer = await loadOwnerSigner(cfg, subOpts);
       const domain = domainConfig();
       // Updating an installed grant starts from what the owner already signed, so raising one
-      // limit never silently drops an allowlist.
-      const existing = subOpts.grantId && !subOpts.dryRun ? await readExisting(subOpts.grantId, signer, domain, subOpts.proxyUrl) : undefined;
+      // limit never silently drops an allowlist. A dry run reads it too: its output is a signed
+      // grant that anyone can install.
+      const existing = subOpts.grantId ? await readExisting(subOpts.grantId, signer, domain, subOpts.proxyUrl) : undefined;
       if (existing && existing.owner.toLowerCase() !== signer.address.toLowerCase()) throw new Error(`budget grant: grant ${subOpts.grantId} belongs to another owner`);
       const grant = buildGrant(cfg, subOpts, signer.address, existing);
       const problem = validateGrant(grant);
@@ -157,9 +158,10 @@ export function registerBudget(program: Command): void {
  * limits, so the agent must never be able to read it.
  */
 async function loadOwnerSigner(cfg: ResolvedConfig, opts: OwnerOptions): Promise<OwnerSigner> {
-  if (hasAgentCredential(cfg)) {
+  const sources = agentCredentialSources(cfg);
+  if (sources.length > 0) {
     throw new Error(
-      'refusing to load the owner key: this process holds the agent wallet proxy credential (RADIUS_WALLET=proxy or RADIUS_WALLET_PROXY_AGENT_TOKEN). ' +
+      `refusing to load the owner key: this process holds or is set up for the agent wallet proxy credential (${sources.join(', ')}). ` +
         'The owner key changes spending limits; keep it on a separate machine from the agent, or an agent could raise its own limit.',
     );
   }

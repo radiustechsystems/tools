@@ -57,6 +57,12 @@ function freshNonce(): `0x${string}` {
 }
 
 /** An EIP-3009 TransferWithAuthorization payload, as the SDK hands it to a signer. */
+/**
+ * The clock the fixtures' default valid-before times follow. Tests that drive a gate's clock use
+ * this object as that clock, so a default authorization is always valid for 300 more seconds.
+ */
+export const fixtureClock = { now: 1_900_000_000 };
+
 export function eip3009(amount: bigint, opts: { token?: `0x${string}`; to?: `0x${string}`; chainId?: number; validBefore?: number; nonce?: `0x${string}` } = {}) {
   return {
     domain: { name: 'Test USD', version: '1', chainId: opts.chainId ?? CHAIN_ID, verifyingContract: opts.token ?? TOKEN6 },
@@ -71,7 +77,7 @@ export function eip3009(amount: bigint, opts: { token?: `0x${string}`; to?: `0x$
       ],
     },
     primaryType: 'TransferWithAuthorization',
-    message: { from: wallet.address, to: opts.to ?? SELLER, value: amount, validAfter: 0n, validBefore: BigInt(opts.validBefore ?? 4_000_000_000), nonce: opts.nonce ?? freshNonce() },
+    message: { from: wallet.address, to: opts.to ?? SELLER, value: amount, validAfter: 0n, validBefore: BigInt(opts.validBefore ?? fixtureClock.now + 300), nonce: opts.nonce ?? freshNonce() },
   };
 }
 
@@ -101,7 +107,7 @@ export function permit2(amount: bigint, opts: { token?: `0x${string}`; to?: `0x$
       permitted: { token: opts.token ?? TOKEN6, amount },
       spender: '0x000000000000000000000000000000000000a003',
       nonce: BigInt(++nonceCounter),
-      deadline: BigInt(opts.deadline ?? 4_000_000_000),
+      deadline: BigInt(opts.deadline ?? fixtureClock.now + 300),
       witness: { to: opts.to ?? SELLER, validAfter: 0n },
     },
   };

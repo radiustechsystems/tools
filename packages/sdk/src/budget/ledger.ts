@@ -107,40 +107,41 @@ export class BudgetLedger {
 
   installGrant(signed: SignedGrant, now: number): InstallResult {
     const { grant } = signed;
-    const existing = this.state.grants[grant.grantId];
+    const existing = own(this.state.grants, grant.grantId);
     if (existing?.revoked) return { ok: false, reason: 'grant_revoked' };
-    const current = this.state.agentNonce[grant.agent];
+    const current = own(this.state.agentNonce, grant.agent);
     if (current !== undefined && BigInt(grant.nonce) <= BigInt(current)) {
-      const active = this.state.grants[this.state.active[grant.agent]];
+      const activeId = own(this.state.active, grant.agent);
+      const active = activeId === undefined ? undefined : own(this.state.grants, activeId);
       // Re-sending the exact grant that is installed is a no-op, not an error.
       if (active && active.signature === signed.signature && active.grant.grantId === grant.grantId) return { ok: true, record: active };
       return { ok: false, reason: 'grant_nonce_stale' };
     }
     if (existing && existing.grant.agent !== grant.agent) return { ok: false, reason: 'grant_nonce_stale' };
-    const replaced = this.state.active[grant.agent];
+    const replaced = own(this.state.active, grant.agent);
     const record: GrantRecord = { grant, signature: signed.signature, installedAt: now };
     // A new version of the same grant id keeps its ledger, including what compaction archived.
     if (existing?.archivedSpentUsd) record.archivedSpentUsd = existing.archivedSpentUsd;
-    this.state.grants[grant.grantId] = record;
-    this.state.active[grant.agent] = grant.grantId;
-    this.state.agentNonce[grant.agent] = grant.nonce;
+    setOwn(this.state.grants, grant.grantId, record);
+    setOwn(this.state.active, grant.agent, grant.grantId);
+    setOwn(this.state.agentNonce, grant.agent, grant.nonce);
     return { ok: true, record, replaced: replaced && replaced !== grant.grantId ? replaced : undefined };
   }
 
   revokeGrant(grantId: string, revokedAt: number, now: number): GrantRecord | undefined {
-    const record = this.state.grants[grantId];
+    const record = own(this.state.grants, grantId);
     if (!record) return undefined;
     record.revoked ??= { revokedAt, at: now };
     return record;
   }
 
   getGrant(grantId: string): GrantRecord | undefined {
-    return this.state.grants[grantId];
+    return own(this.state.grants, grantId);
   }
 
   activeGrant(agent: string): GrantRecord | undefined {
-    const id = this.state.active[agent];
-    return id ? this.state.grants[id] : undefined;
+    const id = own(this.state.active, agent);
+    return id ? own(this.state.grants, id) : undefined;
   }
 
   totals(grantId: string, now: number): LedgerTotals {
@@ -149,12 +150,12 @@ export class BudgetLedger {
   }
 
   reserve(grantId: string, reservation: Reservation, limits: ReserveLimits): ReserveResult {
-    const record = this.state.grants[grantId];
+    const record = own(this.state.grants, grantId);
     // The installed grant is the source of truth. The caller read the grant before this call and
     // the owner may have lowered or replaced it since, so take the stricter of the two.
     const total = record ? minBig(parseUsd(limits.totalUsd), parseUsd(record.grant.totalLimit)) : parseUsd(limits.totalUsd);
     const perDay = strictestPerDay(limits.perDayUsd, record?.grant.perDayLimit);
-    const prior = this.state.results[reservation.reservationId];
+    const prior = own(this.state.results, reservation.reservationId);
     if (prior) {
       if (prior.grantId !== grantId || prior.authorizationId !== reservation.authorizationId) {
         return { ok: false, reason: 'reservation_conflict', remainingUsd: this.remaining(grantId, total, reservation.createdAt) };
@@ -162,7 +163,7 @@ export class BudgetLedger {
       return { ...prior.result, replayed: true };
     }
     let result: ReserveResult;
-    if (!record || this.state.active[record.grant.agent] !== grantId) {
+    if (!record || own(this.state.active, record.grant.agent) !== grantId) {
       // Unknown, or no longer the agent's installed grant (the owner replaced it).
       result = { ok: false, reason: 'no_grant', remainingUsd: '0.00' };
     } else if (record.revoked) {
@@ -177,31 +178,31 @@ export class BudgetLedger {
         result = { ok: false, reason: 'over_total', remainingUsd: formatUsd(nonNegative(total - used)) };
       } else {
         const stored: Reservation = { ...reservation, grantId, status: 'reserved' };
-        this.state.reservations[stored.reservationId] = stored;
+        setOwn(this.state.reservations, stored.reservationId, stored);
         result = { ok: true, reservation: stored, remainingUsd: formatUsd(total - used - amount) };
       }
     }
-    this.state.results[reservation.reservationId] = { grantId, authorizationId: reservation.authorizationId, result, at: reservation.createdAt };
+    setOwn(this.state.results, reservation.reservationId, { grantId, authorizationId: reservation.authorizationId, result, at: reservation.createdAt });
     return result;
   }
 
   commit(reservationId: string, agent?: string): Reservation | undefined {
-    const r = this.state.reservations[reservationId];
+    const r = own(this.state.reservations, reservationId);
     if (!r) return undefined;
-    if (agent !== undefined && this.state.grants[r.grantId]?.grant.agent !== agent) return undefined;
+    if (agent !== undefined && own(this.state.grants, r.grantId)?.grant.agent !== agent) return undefined;
     if (r.status === 'reserved') r.status = 'committed';
     return r;
   }
 
   release(reservationId: string): Reservation | undefined {
-    const r = this.state.reservations[reservationId];
+    const r = own(this.state.reservations, reservationId);
     if (r?.status === 'reserved') r.status = 'released';
     return r;
   }
 
   finishSigning(reservationId: string, signed: boolean): boolean {
-    const memo = this.state.results[reservationId];
-    const r = this.state.reservations[reservationId];
+    const memo = own(this.state.results, reservationId);
+    const r = own(this.state.reservations, reservationId);
     if (signed) {
       // Confirm: only a live reservation backs a signature that leaves the proxy.
       if (!memo || !memo.result.ok || !r || r.status === 'released') return false;
@@ -228,7 +229,7 @@ export class BudgetLedger {
     const out: CompactResult = { removedReservations: [], removedResults: [], touchedGrants: [] };
     for (const r of Object.values(this.state.reservations)) {
       if (r.status === 'reserved' || Math.floor(r.createdAt / DAY) >= today) continue;
-      const grant = this.state.grants[r.grantId];
+      const grant = own(this.state.grants, r.grantId);
       if (r.status === 'committed') {
         if (!grant) continue; // never lose spend that has no grant to carry it
         grant.archivedSpentUsd = formatUsd(parseUsd(grant.archivedSpentUsd ?? '0') + parseUsd(r.amountUsd));
@@ -236,13 +237,13 @@ export class BudgetLedger {
       }
       delete this.state.reservations[r.reservationId];
       out.removedReservations.push(r.reservationId);
-      if (this.state.results[r.reservationId]) {
+      if (own(this.state.results, r.reservationId)) {
         delete this.state.results[r.reservationId];
         out.removedResults.push(r.reservationId);
       }
     }
     for (const [id, memo] of Object.entries(this.state.results)) {
-      if (this.state.reservations[id] || (memo.at ?? 0) > now - DAY) continue;
+      if (own(this.state.reservations, id) || (memo.at ?? 0) > now - DAY) continue;
       delete this.state.results[id];
       out.removedResults.push(id);
     }
@@ -261,7 +262,7 @@ export class BudgetLedger {
 
   private sums(grantId: string, now: number): { spent: bigint; reserved: bigint; today: bigint } {
     const day = Math.floor(now / DAY);
-    const archived = this.state.grants[grantId]?.archivedSpentUsd;
+    const archived = own(this.state.grants, grantId)?.archivedSpentUsd;
     let spent = archived ? parseUsd(archived) : 0n;
     let reserved = 0n;
     let today = 0n;
@@ -296,7 +297,7 @@ export async function releaseExpiredOn(ledger: BudgetLedger, now: number, isAuth
   await apply(() => {
     for (const { id, used } of checks) {
       if (used === undefined) continue;
-      if (ledger.state.reservations[id]?.status !== 'reserved') continue;
+      if (own(ledger.state.reservations, id)?.status !== 'reserved') continue;
       if (used) {
         ledger.commit(id);
         out.committed.push(id);
@@ -358,4 +359,17 @@ function strictestPerDay(passed: string | undefined, stored: string | undefined)
 
 function nonNegative(v: bigint): bigint {
   return v > 0n ? v : 0n;
+}
+
+/**
+ * Ledger maps are plain objects keyed by client-chosen strings (grant ids, reservation ids, agent
+ * aliases). Read and write only own properties, so a key such as `__proto__` or `constructor`
+ * neither finds `Object.prototype` members nor replaces an object's prototype.
+ */
+function own<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
+function setOwn<T>(map: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(map, key, { value, writable: true, enumerable: true, configurable: true });
 }

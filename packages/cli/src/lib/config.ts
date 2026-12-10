@@ -113,6 +113,11 @@ export function resolvePayNetworks(cfg: ResolvedConfig, flag?: string): PaymentN
   });
 }
 
+/** The `wallet` set in the config file, whatever RADIUS_WALLET says for this process. */
+export function configFileWallet(): WalletProvider | undefined {
+  return readFileConfig().wallet;
+}
+
 export function configPath(): string {
   return CONFIG_PATH;
 }

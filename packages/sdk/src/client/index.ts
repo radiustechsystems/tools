@@ -40,7 +40,10 @@ interface OfferBase {
   payTo: Address;
   /** The network the offer pays on (one of the client's `networks`); `network.asset` has the symbol and decimals. */
   network: PaymentNetwork;
+  /** The resource as the server describes it. For x402 v2 the server writes `resource.url`: do not trust it to say where you are. */
   resource: { url: string; description?: string; mimeType?: string };
+  /** The URL this client actually fetched and got the 402 from (after redirects). Unlike `resource.url`, the server cannot set it. */
+  requestUrl: string;
   /** How the asset moves: `permit2` needs a one-time ERC-20 approval (unless sponsored), `eip3009` does not. */
   transferMethod: 'permit2' | 'eip3009';
   /** True when the server's facilitator will sponsor the one-time Permit2 approval. */
@@ -600,6 +603,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       payTo: req.payTo as Address,
       network,
       resource,
+      requestUrl,
       requirements: req,
       transferMethod: scheme === 'upto' || (version === 2 && req.extra?.assetTransferMethod === 'permit2') ? 'permit2' : 'eip3009',
       gasSponsored,
@@ -722,6 +726,7 @@ export function createRadiusFetch(options: RadiusFetchOptions): RadiusFetch {
       payTo: c.request.recipient as Address,
       network,
       resource: { url: request.url, description: c.description },
+      requestUrl: request.url,
       transferMethod: 'eip3009',
       gasSponsored: false,
       challenge: c,

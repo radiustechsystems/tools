@@ -112,6 +112,15 @@ describe('proxy signer with an owner-locked budget', () => {
     await refused(wrongHost(otherHost), 'host_not_allowed');
   });
 
+  it('takes the host from the URL the agent fetched, not the resource.url the seller writes', async () => {
+    const { signer } = await setup();
+    // The 402 claims the allowed host, but the agent fetched another site.
+    const spoof = seller('0.01', SELLER, RESOURCE_URL);
+    const payFetch = createRadiusFetch({ network: NETWORK, signer, maxPerRequest: '$1', fetch: spoof.fetch, onPaymentRequired: signer.observeOffer });
+    await refused(payFetch('https://evil.test/anything'), 'host_not_allowed');
+    expect(spoof.paid).toHaveLength(0);
+  });
+
   it('without observeOffer the proxy has no host, and a grant that lists hosts refuses', async () => {
     const { signer } = await setup();
     const payFetch = createRadiusFetch({ network: NETWORK, signer, maxPerRequest: '$1', fetch: seller('0.01').fetch });

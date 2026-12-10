@@ -19,14 +19,14 @@ Source, changelog, and examples: [`radiustechsystems/tools/packages/sdk`](https:
 
 Requires Node.js 22 or later, or a runtime with `fetch` such as Cloudflare Workers.
 
-| Entry point                | Exports                                                                                                                                                                                   | Peer dependency                                           |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `radius-sdk`               | Networks, `SBC`, `USDC_BASE`, price helpers, `getPaymentReceipt`, `RadiusPaymentError`, `radiusEnv`                                                                                       | `@x402/core` `^2.27.0`                                    |
-| `radius-sdk/server`        | Web-standard `radiusPayments`, `createRadiusServer`, `radiusFacilitators`, `registerRadius`, `assertRadiusSupported`, `proxyTo`, `RequestAdapter`, and server types                       | `@x402/core` `^2.27.0`                                    |
-| `radius-sdk/hono`          | `radiusPayments`, `proxyTo`, and their types                                                                                                                                              | `@x402/core` `^2.27.0`, `hono` `^4`                       |
-| `radius-sdk/client`        | `createRadiusFetch`, balance, ERC-20 and Permit2 actions, `getSettlement`, and the receipt and error exports                                                                              | `@x402/core` and `@x402/evm` `^2.27.0`, `viem` `^2.48.11` |
-| `radius-sdk/signers/proxy` | `proxySigner` and `proxySignerEnv`: a `signer` backed by a [wallet proxy](/build/wallet-proxy) (from `0.9.0`)                                                                             | `viem` `^2.48.11`                                         |
-| `radius-sdk/budget`        | Owner-locked budgets: `createBudgetGate`, `verifyGrant`, `decide`, `toUsd`, `MemoryBudgetStore`, grant typed data (from `0.9.0`). See [owner-locked budgets](/build/owner-locked-budgets) | `viem` `^2.48.11`                                         |
+| Entry point                | Exports                                                                                                                                                                                    | Peer dependency                                           |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `radius-sdk`               | Networks, `SBC`, `USDC_BASE`, price helpers, `getPaymentReceipt`, `RadiusPaymentError`, `radiusEnv`                                                                                        | `@x402/core` `^2.27.0`                                    |
+| `radius-sdk/server`        | Web-standard `radiusPayments`, `createRadiusServer`, `radiusFacilitators`, `registerRadius`, `assertRadiusSupported`, `proxyTo`, `RequestAdapter`, and server types                        | `@x402/core` `^2.27.0`                                    |
+| `radius-sdk/hono`          | `radiusPayments`, `proxyTo`, and their types                                                                                                                                               | `@x402/core` `^2.27.0`, `hono` `^4`                       |
+| `radius-sdk/client`        | `createRadiusFetch`, balance, ERC-20 and Permit2 actions, `getSettlement`, and the receipt and error exports                                                                               | `@x402/core` and `@x402/evm` `^2.27.0`, `viem` `^2.48.11` |
+| `radius-sdk/signers/proxy` | `proxySigner` and `proxySignerEnv`: a `signer` backed by a [wallet proxy](/build/wallet-proxy) (from `0.11.0`)                                                                             | `viem` `^2.48.11`                                         |
+| `radius-sdk/budget`        | Owner-locked budgets: `createBudgetGate`, `verifyGrant`, `decide`, `toUsd`, `MemoryBudgetStore`, grant typed data (from `0.11.0`). See [owner-locked budgets](/build/owner-locked-budgets) | `viem` `^2.48.11`                                         |
 
 `@x402/core` is a required peer dependency: install it yourself (`pnpm add radius-sdk @x402/core`), and keep any upstream `@x402/*` adapters on the same version, so the SDK and your app share one copy. `@x402/evm` and viem are needed only for `radius-sdk/client` and `radius-sdk/signers/proxy`, and Hono only for `radius-sdk/hono`. The root, server, and Hono entry points do not load viem at runtime.
 
@@ -209,20 +209,21 @@ Payment rules:
 
 `onPaymentRequired` receives a `PaymentOffer`, either an x402 offer or an MPP offer:
 
-| Field             | Description                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------- |
-| `protocol`        | `'x402'` or `'mpp'`                                                                 |
-| `amount`          | Base units as a string; for `upto`, the authorized maximum                          |
-| `amountFormatted` | Display amount, for example `0.01 SBC`                                              |
-| `payTo`, `asset`  | Recipient and token                                                                 |
-| `network`         | The `PaymentNetwork` the offer pays on; `network.asset` has the symbol and decimals |
-| `resource`        | `{ url, description, mimeType }` from the challenge                                 |
-| `scheme`          | `exact` or `upto`; an MPP charge is `exact`                                         |
-| `transferMethod`  | `permit2` or `eip3009`                                                              |
-| `gasSponsored`    | Whether the facilitator sponsors the Permit2 approval; `false` for EIP-3009 offers  |
-| `x402Version`     | x402 offers: `1` or `2`                                                             |
-| `requirements`    | x402 offers: the raw requirement from the challenge                                 |
-| `challenge`       | MPP offers: the `WWW-Authenticate: Payment` challenge                               |
+| Field             | Description                                                                                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol`        | `'x402'` or `'mpp'`                                                                                                                                              |
+| `amount`          | Base units as a string; for `upto`, the authorized maximum                                                                                                       |
+| `amountFormatted` | Display amount, for example `0.01 SBC`                                                                                                                           |
+| `payTo`, `asset`  | Recipient and token                                                                                                                                              |
+| `network`         | The `PaymentNetwork` the offer pays on; `network.asset` has the symbol and decimals                                                                              |
+| `resource`        | `{ url, description, mimeType }` from the challenge                                                                                                              |
+| `requestUrl`      | The URL this client fetched and got the `402` from, after redirects (from `0.11.0`). The server sets `resource.url`, so check `requestUrl` to know where you are |
+| `scheme`          | `exact` or `upto`; an MPP charge is `exact`                                                                                                                      |
+| `transferMethod`  | `permit2` or `eip3009`                                                                                                                                           |
+| `gasSponsored`    | Whether the facilitator sponsors the Permit2 approval; `false` for EIP-3009 offers                                                                               |
+| `x402Version`     | x402 offers: `1` or `2`                                                                                                                                          |
+| `requirements`    | x402 offers: the raw requirement from the challenge                                                                                                              |
+| `challenge`       | MPP offers: the `WWW-Authenticate: Payment` challenge                                                                                                            |
 
 ### Approval requests
 
@@ -285,7 +286,7 @@ const payFetch = createRadiusFetch({ network: 'testnet', signer, maxPerRequest: 
 | `address` | The wallet's address, when known: skips the lookup                                  |
 | `fetch`   | Underlying fetch                                                                    |
 
-The signer has `address`, `signTypedData` (what payments use), `signMessage` (the faucet challenge), `signHash`, `signTransaction` (a signed, serialized transaction, when the proxy's `capabilities()` allow it), and `capabilities()`. The proxy is asked to sign only after an offer has passed `maxPerRequest` and `onPaymentRequired`. A proxy that cannot be reached, refuses the request, or returns no signature throws `signer_unavailable` with the proxy's `status`, `code`, and `message` in `details`. A proxy that enforces an [owner-locked budget](/build/owner-locked-budgets) and refuses throws `budget_refused`, with `reason`, `remainingUsd`, and `grantId` in `details`; pass `signer.observeOffer` as `onPaymentRequired` so the proxy learns the offer's host and decimals, and read `signer.lastBudget()` after a payment.
+The signer has `address`, `signTypedData` (what payments use), `signMessage` (the faucet challenge), `signHash`, `signTransaction` (a signed, serialized transaction, when the proxy's `capabilities()` allow it), and `capabilities()`. The proxy is asked to sign only after an offer has passed `maxPerRequest` and `onPaymentRequired`. A proxy that cannot be reached, refuses the request, or returns no signature throws `signer_unavailable` with the proxy's `status`, `code`, and `message` in `details`. A proxy that enforces an [owner-locked budget](/build/owner-locked-budgets) and refuses throws `budget_refused`, with `reason`, `remainingUsd`, and `grantId` in `details`; pass `signer.observeOffer` as `onPaymentRequired` so the proxy learns the offer's host (from `requestUrl`, never the seller's `resource.url`) and decimals, and read `signer.lastBudget()` after a payment.
 
 ## Receipts
 

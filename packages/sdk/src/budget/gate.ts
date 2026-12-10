@@ -42,6 +42,13 @@ export interface BudgetGateOptions {
    * release that runs too early would free budget for a payment that then settles.
    */
   releaseGraceSeconds?: number;
+  /**
+   * The longest an authorization may stay valid, in seconds from when it is signed (default 900).
+   * A payment whose valid-before time (Permit2: deadline) is later than this, or later than the
+   * grant's `expiresAt`, is refused: an authorization that outlives its grant stays spendable
+   * after the owner revokes or replaces it, and its reservation could never be released.
+   */
+  maxAuthorizationSeconds?: number;
   /** Unix seconds (default: the clock). */
   now?: () => number;
 }
@@ -113,6 +120,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   const permitSpenders = options.permitSpenders ?? [];
   const releaseGrace = options.releaseGraceSeconds ?? 300;
+  const maxAuthorization = options.maxAuthorizationSeconds ?? 900;
 
   const view = async (record: GrantRecord | undefined): Promise<GrantView | undefined> => {
     if (!record) return undefined;
@@ -145,29 +153,47 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       const classified = classifyTypedData(input.typedData);
       const record = await store.activeGrant(input.agent);
       const grantId = record?.grant.grantId ?? '';
+      const t = now();
+      const remaining = async () => (await view(record))?.remainingUsd ?? '0.00';
+
+      // Nothing is signed for a budgeted agent without an installed, valid grant: not a payment,
+      // and not a permit either.
+      if (!record) return refusal('no_grant');
+      if (!sameAddress(record.grant.owner, owner)) return refusal('grant_owner_mismatch', grantId);
+      const unusable = grantUnusable(record, t);
+      if (unusable) return refusal(unusable, grantId, await remaining());
 
       if (classified.type === 'permit') {
-        // An allowance for the Permit2 contract only; Permit2 transfers are themselves gated.
-        if (permitSpenders.some((s) => sameAddress(s, classified.spender))) return { allow: true, budgeted: true, grantId, remainingUsd: (await view(record))?.remainingUsd ?? '0.00' };
-        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `EIP-2612 permit to ${classified.spender} is not allowed`);
+        // An allowance for the Permit2 contract only; Permit2 transfers are themselves gated. The
+        // token must still be one the grant allows.
+        if (!permitSpenders.some((s) => sameAddress(s, classified.spender))) return refusal('operation_not_allowed', grantId, await remaining(), `EIP-2612 permit to ${classified.spender} is not allowed`);
+        const { allow } = record.grant;
+        if (allow.networks.length > 0 && !allow.networks.includes(classified.network)) return refusal('network_not_allowed', grantId, await remaining());
+        if (allow.assets.length > 0 && !allow.assets.some((a) => a.network === classified.network && sameAddress(a.token, classified.token))) return refusal('asset_not_allowed', grantId, await remaining());
+        return { allow: true, budgeted: true, grantId, remainingUsd: await remaining() };
       }
       if (classified.type === 'other') {
-        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `typed data ${classified.primaryType || '(none)'} is not a recognised payment authorization`);
+        return refusal('operation_not_allowed', grantId, await remaining(), `typed data ${classified.primaryType || '(none)'} is not a recognised payment authorization`);
       }
       if (classified.permit2) {
         const { spender, contract } = classified.permit2;
         const trusted = options.permit2 && options.permit2.contracts.some((c) => sameAddress(c, contract)) && options.permit2.spenders.some((s) => sameAddress(s, spender));
-        if (!trusted) return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, `Permit2 payment via spender ${spender} is not through a configured x402 Permit2 proxy`);
+        if (!trusted) return refusal('operation_not_allowed', grantId, await remaining(), `Permit2 payment via spender ${spender} is not through a configured x402 Permit2 proxy`);
       }
       // The wallet signs as itself: an EIP-3009 authorization "from" anyone else is not a payment
       // by this wallet (and its on-chain "was it used" check would look at the wrong account).
       if (classified.payment.kind === 'eip3009' && !sameAddress(classified.payment.from, input.wallet)) {
-        return refusal('operation_not_allowed', grantId, (await view(record))?.remainingUsd, 'authorization "from" is not this wallet');
+        return refusal('operation_not_allowed', grantId, await remaining(), 'authorization "from" is not this wallet');
       }
-      if (!record) return refusal('no_grant');
-      if (!sameAddress(record.grant.owner, owner)) return refusal('grant_owner_mismatch', grantId);
+      // A zero-value payment moves nothing but would still take a ledger entry.
+      if (classified.payment.amountAtomic === 0n) return refusal('amount_zero', grantId, await remaining(), 'a zero-value authorization is not a payment');
+      // The authorization must expire with the grant, and soon: otherwise it stays spendable after
+      // a revocation or replacement, and its reservation is never released.
+      const latest = record.grant.expiresAt ? Math.min(record.grant.expiresAt, t + maxAuthorization) : t + maxAuthorization;
+      if (!(classified.payment.validBefore <= latest)) {
+        return refusal('validity_too_long', grantId, await remaining(), `the authorization is valid until ${classified.payment.validBefore}, later than ${latest} (the grant's expiry or ${maxAuthorization} seconds from now)`);
+      }
 
-      const t = now();
       const totals = await store.totals(grantId, t);
       const payment: PaymentRequest = {
         ...classified.payment,
@@ -233,4 +259,12 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
     finishSigning: (reservationId, signed) => store.finishSigning(reservationId, signed),
     compact: () => store.compact(now()),
   };
+}
+
+/** Why an installed grant cannot be used at time `t`, or undefined when it can. */
+function grantUnusable(record: GrantRecord, t: number): Extract<ReasonCode, 'grant_revoked' | 'grant_not_yet_valid' | 'grant_expired'> | undefined {
+  if (record.revoked) return 'grant_revoked';
+  if (record.grant.notBefore && t < record.grant.notBefore) return 'grant_not_yet_valid';
+  if (record.grant.expiresAt && t >= record.grant.expiresAt) return 'grant_expired';
+  return undefined;
 }

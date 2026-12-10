@@ -1,10 +1,11 @@
 /**
  * Optional live test (ENG-2468): on Radius testnet, a ten-cent owner grant lets the agent pay a
  * docs.radiustech.xyz endpoint until the cap, then the proxy refuses before any transaction is
- * sent. Skipped unless every live-only variable is set; it spends testnet funds from the agent
- * key, so run it only when a person asks for it:
+ * sent. Skipped unless RADIUS_BUDGET_LIVE_TEST=1 and every live-only variable is set; it spends
+ * testnet funds from the agent key, so run it only when a person asks for it. Having the
+ * variables in the environment is not enough: the opt-in flag keeps a routine `pnpm test` free.
  *
- *   RADIUS_TESTNET_RPC_URL=… RADIUS_TESTNET_ASSET=0x… RADIUS_TESTNET_PAY_TO=0x… \
+ *   RADIUS_BUDGET_LIVE_TEST=1 RADIUS_TESTNET_RPC_URL=… RADIUS_TESTNET_ASSET=0x… RADIUS_TESTNET_PAY_TO=0x… \
  *   RADIUS_TESTNET_NETWORK=eip155:… RADIUS_TESTNET_OWNER_PRIVATE_KEY=0x… \
  *   RADIUS_TESTNET_AGENT_PRIVATE_KEY=0x… [RADIUS_TESTNET_PAY_URL=https://docs.radiustech.xyz/…] \
  *   npx vitest run test/budget-live.test.ts
@@ -24,7 +25,7 @@ import { createReferenceProxy } from '../../../scripts/budget/reference-proxy.mj
 
 const env = process.env;
 const LIVE = ['RADIUS_TESTNET_RPC_URL', 'RADIUS_TESTNET_ASSET', 'RADIUS_TESTNET_PAY_TO', 'RADIUS_TESTNET_NETWORK', 'RADIUS_TESTNET_OWNER_PRIVATE_KEY', 'RADIUS_TESTNET_AGENT_PRIVATE_KEY'];
-const run = LIVE.every((k) => env[k]) ? describe : describe.skip;
+const run = env.RADIUS_BUDGET_LIVE_TEST === '1' && LIVE.every((k) => env[k]) ? describe : describe.skip;
 
 run('live: owner-locked budget on Radius testnet', () => {
   it('pays until the ten-cent cap, then refuses before sending anything', async () => {

@@ -115,7 +115,7 @@ export interface ProxySigner {
    * Record an offer about to be paid, so the matching `signTypedData` tells the proxy its host and
    * decimals. Returns true, so it can be `onPaymentRequired` itself.
    */
-  observeOffer(offer: { payTo: string; amount: string | bigint; resource?: { url: string }; network?: { asset?: { decimals?: number } } }): true;
+  observeOffer(offer: { payTo: string; amount: string | bigint; requestUrl?: string; network?: { asset?: { decimals?: number } } }): true;
   /** The budget report from the last allowed signature, if the proxy enforces a grant. */
   lastBudget(): BudgetReport | undefined;
   /** The agent's active grant and remaining budget (`GET /budget`); undefined when none. */
@@ -270,7 +270,9 @@ export async function proxySigner(options: ProxySignerOptions): Promise<ProxySig
     observeOffer(offer) {
       let host: string | undefined;
       try {
-        host = offer.resource?.url ? new URL(offer.resource.url).hostname.toLowerCase() : undefined;
+        // The URL this client fetched, never `resource.url`: the seller writes that one, so a
+        // misled agent could otherwise claim an allowed host for a payment to anyone.
+        host = offer.requestUrl ? new URL(offer.requestUrl).hostname.toLowerCase() : undefined;
       } catch {
         host = undefined;
       }

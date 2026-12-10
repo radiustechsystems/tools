@@ -10,5 +10,6 @@ From ENG-2468 / ENG-2958. Each item needs its own issue.
 - **Shard the ledger.** One Durable Object instance serializes every agent on a Worker. Shard by owner or alias if throughput needs it. Revocation then needs a grant-id-to-shard index.
 - **Prune settled reservations** older than the per-day window, to keep Durable Object state small.
 - **Replace the vendored budget code** in the Worker with `radius-sdk/budget` once it is released.
+- **Bring the Worker up to the 2026-12-10 review fixes.** Until its vendored code is replaced, port the gate changes (grant checked first, validity cap, zero-value refusal), check its Durable Object store for prototype-named ids, cap `/grants` body size, and set `permit2` and `permitSpenders` where it serves Tempo. See items 40 to 48 in the decisions file.
 - **Skill update.** After the release, document `budget_refused`, `observeOffer` and `radius-cli budget` in the `x402` skill, with the minimum versions.
 - **Docs follow-through for ENG-2348 and ENG-2347.** Fold the owner-locked rule into the agent spend policy docs, and into the metered and session payment docs (`upto` reserves its ceiling).

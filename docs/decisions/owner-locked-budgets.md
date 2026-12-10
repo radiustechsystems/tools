@@ -70,6 +70,20 @@ Worker-side fixes from the same pass are in the Worker's decisions file.
 38. **Grant times in milliseconds were accepted** and would never expire. Times above 1e11 are rejected.
 39. **The CLI could not clear a per-day limit or an expiry on update.** `--per-day none` and `--expires never` now do.
 
+## Review of the consolidated pull request (2026-12-10)
+
+40. **The host came from the seller.** `observeOffer` read `resource.url`, which an x402 v2 seller writes, so a 402 from any site could claim an allowed host. Offers now carry `requestUrl`, the URL the client fetched, and `observeOffer` uses only that. The host stays advisory against a compromised agent.
+41. **Authorizations could outlive their grant.** Nothing capped `validBefore` or the Permit2 `deadline`, so a signature valid until 2^64 stayed spendable after revocation, its reservation could never be released, and a grant installed under a new id added its limit on top. The gate now refuses an authorization valid past `min(grant.expiresAt, now + maxAuthorizationSeconds)` (`validity_too_long`, default 900 seconds; the SDK client signs for at most 600). The overlap between a replaced grant and its successor is now bounded by that window rather than removed: counting the old grant's live reservations against the new one would make a replacement with a lower limit refuse payments the owner meant to allow.
+42. **Zero-value payments** took a ledger entry each and were never compacted while reserved. They are refused (`amount_zero`).
+43. **`--dry-run` skipped reading the installed grant**, so it printed a signed grant with empty allowlists that anyone could install. A dry run with `--grant-id` now reads the grant like a real update.
+44. **Ids such as `constructor` and `__proto__` crashed `/grants` routes** through plain-object lookups. The ledger reads and writes only own properties.
+45. **The CLI's key separation missed two cases**: the Cloudflare Access variables, and `wallet: proxy` in the config file when `RADIUS_WALLET=keystore` overrode it. Both now count, and the error names what it found.
+46. **A permit was checked before the grant**, so a configured permit spender got an unlimited permit with no grant, a revoked grant or any token. Every request now needs an installed, valid grant first, and a permit's token and network must be ones the grant allows.
+47. **Tempo needs gate options the docs never named.** OUSD pays by Permit2 with a sponsored EIP-2612 approval, so `permit2` and `permitSpenders` must be set. The budgets doc now has a gate options table and the Tempo settings.
+48. Smaller: the per-day limit is a calendar day in UTC and is now documented as one; `/grants` bodies are capped (`maxBodyBytes`, default 16384, `413` above it); the live test needs `RADIUS_BUDGET_LIVE_TEST=1` as well as its variables; amounts in the demo and docs are written as amount plus asset.
+
+The Worker (`radius-workshop/wallet-proxy`) runs a vendored copy of this gate with its own Durable Object store, so none of these fixes reach it until that copy is synced or replaced with `radius-sdk/budget`. Not checked here: whether its store has the lookup problem of item 44, whether its routes limit body size, and whether its configuration sets the Tempo options. See the follow-ups.
+
 ## Open items
 
 See `docs/follow-ups/owner-locked-budgets.md`.

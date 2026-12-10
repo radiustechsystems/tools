@@ -28,6 +28,8 @@ export interface GrantRoutesOptions {
   now?: () => number;
   /** How old an owner read signature may be, in seconds (default 300). */
   readMaxAgeSeconds?: number;
+  /** Largest request body accepted, in bytes (default 16384). A larger one is refused with 413. */
+  maxBodyBytes?: number;
 }
 
 /** The JSON body of a `BUDGET_REFUSED` answer. */
@@ -57,9 +59,11 @@ export async function handleGrantRoutes(request: Request, options: GrantRoutesOp
   if (parts[0] !== 'grants') return undefined;
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   const { gate } = options;
+  const maxBody = options.maxBodyBytes ?? 16_384;
 
   if (parts.length === 1 && request.method === 'PUT') {
-    const body = await readJson(request);
+    const body = await readJson(request, maxBody);
+    if (body === TOO_LARGE) return error(413, 'BODY_TOO_LARGE', `request body is over ${maxBody} bytes`);
     if (!body || !isRecord(body.grant) || typeof body.signature !== 'string') return error(400, 'INVALID_REQUEST', 'PUT /grants needs { grant, signature }');
     // `ifAbsent` lets a client that believes it is creating a grant fail instead of silently
     // replacing one it could not read. It can only block an install, never cause one.
@@ -74,7 +78,8 @@ export async function handleGrantRoutes(request: Request, options: GrantRoutesOp
   if (parts.length === 3 && parts[2] === 'revoke' && request.method === 'POST') {
     const grantId = safeDecode(parts[1]);
     if (grantId === undefined) return error(400, 'INVALID_REQUEST', 'malformed grant id');
-    const body = await readJson(request);
+    const body = await readJson(request, maxBody);
+    if (body === TOO_LARGE) return error(413, 'BODY_TOO_LARGE', `request body is over ${maxBody} bytes`);
     if (!body || !isRecord(body.revocation) || typeof body.signature !== 'string') return error(400, 'INVALID_REQUEST', 'POST /grants/{id}/revoke needs { revocation, signature }');
     if (body.revocation.grantId !== grantId) return error(400, 'INVALID_REQUEST', 'revocation.grantId does not match the path');
     const r = await gate.revokeGrant({ revocation: body.revocation as never, signature: body.signature as `0x${string}` });
@@ -114,9 +119,34 @@ function safeDecode(part: string): string | undefined {
   }
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown> | undefined> {
+const TOO_LARGE = Symbol('too large');
+
+/** Read a JSON object body, stopping as soon as it passes `maxBytes`. */
+async function readJson(request: Request, maxBytes: number): Promise<Record<string, unknown> | undefined | typeof TOO_LARGE> {
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) return TOO_LARGE;
+  if (!request.body) return undefined;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    const v = await request.json();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return TOO_LARGE;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) {
+      bytes.set(c, at);
+      at += c.byteLength;
+    }
+    const v: unknown = JSON.parse(new TextDecoder().decode(bytes));
     return isRecord(v) ? v : undefined;
   } catch {
     return undefined;

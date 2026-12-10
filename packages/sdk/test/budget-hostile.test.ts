@@ -2,9 +2,9 @@
  * Bug-hunt probes for owner-locked budgets: malformed and hostile requests never crash the proxy
  * step or get a signature, and a randomized run never lets spending exceed the owner's limit.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import * as budget from '../src/budget/index.js';
-import { AGENT, DOMAIN, baseGrant, eip3009, owner, permit2, signGrant, wallet } from './budgetFixtures.js';
+import { AGENT, DOMAIN, baseGrant, eip3009, fixtureClock, owner, permit2, signGrant, wallet } from './budgetFixtures.js';
 // @ts-expect-error plain ESM helper
 import { createReferenceProxy } from '../../../scripts/budget/reference-proxy.mjs';
 
@@ -18,6 +18,11 @@ async function proxyWithGrant() {
   const sign = (body: unknown) => proxy.fetch(`${proxy.url}/v1/wallets/${AGENT}/sign-typed-data`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: typeof body === 'string' ? body : json(body) });
   return { proxy, sign };
 }
+
+// The reference proxy runs on the real clock, so default authorizations must too.
+beforeEach(() => {
+  fixtureClock.now = Math.floor(Date.now() / 1000);
+});
 
 describe('hostile sign-typed-data requests', () => {
   it('never crash and never get a signature', async () => {
@@ -156,5 +161,25 @@ describe('randomized ledger invariant', () => {
       // Nothing the chain "used" was ever released.
       for (const id of used) expect(store.ledger.state.reservations[id]?.status ?? 'compacted-after-commit').not.toBe('released');
     }
+  });
+});
+
+describe('hostile /grants paths and bodies', () => {
+  it('grant ids that name Object.prototype members answer 401 or 404, never crash', async () => {
+    const { proxy } = await proxyWithGrant();
+    for (const id of ['constructor', '__proto__', 'toString']) {
+      const read = await proxy.fetch(`${proxy.url}/grants/${id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      expect(read.status).toBe(404);
+      const anon = await proxy.fetch(`${proxy.url}/grants/${id}`);
+      expect(anon.status).toBe(401);
+      const revoke = await proxy.fetch(`${proxy.url}/grants/${id}/revoke`, { method: 'POST', body: json({ revocation: { grantId: id, owner: owner.address, revokedAt: 1 }, signature: '0x' + '00'.repeat(65) }) });
+      expect(revoke.status).toBe(404);
+    }
+  });
+
+  it('a body over the limit is refused with 413', async () => {
+    const { proxy } = await proxyWithGrant();
+    const big = json({ grant: { pad: 'x'.repeat(20_000) }, signature: '0x' });
+    expect((await proxy.fetch(`${proxy.url}/grants`, { method: 'PUT', body: big })).status).toBe(413);
   });
 });

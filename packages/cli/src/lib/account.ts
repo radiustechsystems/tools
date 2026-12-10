@@ -3,7 +3,7 @@ import { generatePrivateKey, privateKeyToAccount, toAccount } from 'viem/account
 import type { Hex, LocalAccount, PrivateKeyAccount } from 'viem';
 import { proxySigner, proxySignerEnv, type ProxySigner } from 'radius-sdk/signers/proxy';
 import { keystoreExists, loadAccount, readKeystoreAddress, saveKeystore } from './keystore.js';
-import { readPasswordless, writeCachedAddress, writePasswordless } from './config.js';
+import { configFileWallet, configPath, readPasswordless, writeCachedAddress, writePasswordless } from './config.js';
 import type { ResolvedConfig } from '../types.js';
 
 function normalizePrivateKey(input: string): Hex {
@@ -78,9 +78,25 @@ function assertNoOwnerKey(): void {
   }
 }
 
+/** Variables that hold, or authenticate as, the agent's wallet proxy credential. */
+const AGENT_CREDENTIAL_ENV = ['RADIUS_WALLET_PROXY_AGENT_TOKEN', 'RADIUS_WALLET_PROXY_TOKEN', 'CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET'] as const;
+
+/**
+ * Why this process counts as the agent: it is configured to use the wallet proxy, or holds a
+ * credential for it. Empty when it does neither. The config file counts even when RADIUS_WALLET
+ * overrides it for this process: the host is still the agent's.
+ */
+export function agentCredentialSources(cfg: ResolvedConfig): string[] {
+  const out: string[] = [];
+  if (cfg.wallet === 'proxy') out.push('RADIUS_WALLET=proxy');
+  else if (configFileWallet() === 'proxy') out.push(`wallet: proxy in ${configPath()}`);
+  for (const name of AGENT_CREDENTIAL_ENV) if (process.env[name]) out.push(name);
+  return out;
+}
+
 /** True when this process holds the agent's wallet proxy credential (or is configured to use it). */
 export function hasAgentCredential(cfg: ResolvedConfig): boolean {
-  return cfg.wallet === 'proxy' || Boolean(process.env.RADIUS_WALLET_PROXY_AGENT_TOKEN || process.env.RADIUS_WALLET_PROXY_TOKEN);
+  return agentCredentialSources(cfg).length > 0;
 }
 
 /** The wallet proxy signer when RADIUS_WALLET=proxy (and no --private-key), for budget context and reports. */

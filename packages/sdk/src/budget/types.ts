@@ -37,7 +37,7 @@ export interface SpendingGrant {
   /** Decimal strings in dollars, for example "0.10". */
   totalLimit: string;
   perPaymentLimit: string;
-  /** Optional rolling cap per UTC day. Absent or "" means none. */
+  /** Optional cap per calendar day in UTC (it resets at 00:00 UTC, not 24 hours after a payment). Absent or "" means none. */
   perDayLimit?: string;
   /** Unix seconds. Absent or 0 means none. */
   notBefore?: number;
@@ -97,6 +97,8 @@ export type ReasonCode =
   | 'asset_not_allowed'
   | 'decimals_unknown'
   | 'operation_not_allowed'
+  | 'amount_zero'
+  | 'validity_too_long'
   | 'reservation_conflict';
 
 export interface BudgetDecision {
