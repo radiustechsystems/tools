@@ -437,7 +437,7 @@ Writes return a `TxResult`. The EIP-712 helpers and ABI (`permit2Domain`, `PERMI
 | Paid retry | `PAYMENT-SIGNATURE`                      | `Authorization: Payment …`                               |
 | Receipt    | `PAYMENT-RESPONSE`                       | `Payment-Receipt`                                        |
 
-**Buyers.** `createRadiusFetch` pays both. When a 402 offers both, `protocols` sets the preference, x402 first by default. MPP payments need no approval and no gas. A request that already sends its own `Authorization` header is not paid over MPP, because the credential goes in that header.
+**Buyers.** `createRadiusFetch` pays both. When a 402 offers both, `protocols` sets the preference, x402 first by default. MPP payments need no approval and no gas. The credential goes in `Authorization`, or in `Payment-Authorization` when the challenge selects it. A request that already sends its own `Authorization` header is paid over MPP only by a server that selects `Payment-Authorization`. A challenge that names any other header is skipped.
 
 **Sellers.** Add `mpp` to `radiusPayments`:
 
@@ -454,7 +454,7 @@ Every 402 then also carries an MPP challenge per network. It mirrors the x402 of
 
 This is not a drop-in for a server whose MPP rail is Tempo through `mppx`. A Tempo challenge has `method="tempo"` and a different `request`; the SDK never emits one, and `createRadiusFetch` rejects it with `no_compatible_offer`. To accept Radius on such a server, add Radius over x402 ([above](#add-radius-to-an-existing-x402-server)), or add `mppx`'s own `evm` method alongside Tempo.
 
-The SDK checks the realm (`mpp.realm`, by default the request's host), the expiry, the route's current price, and the authorization's nonce, which is bound to the challenge. Then the facilitator verifies and settles the payment, before or after the handler as `settle` says. The handler's receipt and `onSettled` have `protocol: 'mpp'`, and the response carries `Payment-Receipt`.
+The SDK checks the realm (`mpp.realm`, by default the request's host), which can't contain characters above U+00FF, the expiry, the route's current price, and the authorization's nonce, which is bound to the challenge. Then the facilitator verifies and settles the payment, before or after the handler as `settle` says. The handler's receipt and `onSettled` have `protocol: 'mpp'`, and the response carries `Payment-Receipt`.
 
 ## Errors
 

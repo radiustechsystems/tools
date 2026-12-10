@@ -562,8 +562,10 @@ Radius over x402 ([above](#add-radius-to-an-x402-server-you-already-run)), or ad
 offers both; the protocol picked first, then networks in your order, except that a network your
 balance covers beats an unfunded one whichever protocol offers it. `offer.protocol` says which
 one an offer came from (an MPP offer carries its `challenge`), and receipts carry `protocol` too.
-The credential goes in `Authorization`, so a request that already sends its own `Authorization`
-header is not paid over MPP. MPP payments need no approval and no gas.
+The credential goes in `Authorization`, or in `Payment-Authorization` when the challenge selects
+it, so a request that already sends its own `Authorization` header is paid over MPP only by a
+server that selects `Payment-Authorization`. A challenge naming any other header is skipped. MPP
+payments need no approval and no gas.
 
 **Sellers** opt in per server:
 
@@ -579,7 +581,7 @@ const pay = radiusPayments({
 Every 402 then also carries an MPP challenge per network, mirroring the x402 offers (same price,
 asset, recipient and expiry). A credential is checked without stored state, its challenge id
 being an HMAC of the challenge's parameters under `secretKey`, so every instance serving the same
-routes needs the same key. The check covers the realm (`mpp.realm`, default the request's host),
+routes needs the same key. The check covers the realm (`mpp.realm`, default the request's host; it must not contain characters above U+00FF),
 expiry, the route's current price, and the authorization's nonce, which is bound to the challenge;
 the facilitator then verifies and settles it as an x402 `exact` EIP-3009 payment, before or after
 the handler as `settle` says. The handler's `payment` and `onSettled` receive the receipt with

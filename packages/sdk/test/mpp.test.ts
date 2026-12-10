@@ -13,6 +13,7 @@ import { challengeHash } from 'mppx/evm';
 import { createRadiusFetch, RadiusPaymentError, type PaymentOffer, type PaymentReceipt, type RadiusFetchOptions } from '../src/client/index.js';
 import { baseSepolia, radiusTestnet, SBC, USDC_BASE_SEPOLIA } from '../src/networks.js';
 import { radiusPayments } from '../src/server/index.js';
+import { encodeRequest, serializeMppChallenge } from '../src/mpp.js';
 
 const PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as Hex;
 const SIGNER = privateKeyToAccount(PK);
@@ -154,10 +155,33 @@ describe('createRadiusFetch paying MPP challenges', () => {
     expect(a.offers[0]).toMatchObject({ protocol: 'mpp', network: baseSepolia });
   });
 
-  it('only ever sends the credential in Authorization', async () => {
-    const s = seller({ 'WWW-Authenticate': Challenge.serialize(mppChallenge(MPP_REQUEST, { header: 'Cookie' })) });
-    await rejects(buyer(s.fetch).payFetch(URL_), 'no_compatible_offer', /another credential header/);
+  it('never sends the credential in a header other than Authorization or Payment-Authorization', async () => {
+    // mppx refuses to build such a challenge, so serialize it ourselves.
+    const fields = { realm: 'seller.test', method: 'evm', intent: 'charge', request: MPP_REQUEST, requestEncoded: encodeRequest(MPP_REQUEST), expires: new Date(Date.now() + 300_000).toISOString() };
+    const s = seller({ 'WWW-Authenticate': serializeMppChallenge({ id: 'x', ...fields, header: 'Cookie' }) });
+    await rejects(buyer(s.fetch).payFetch(URL_), 'no_compatible_offer', /other than Authorization or Payment-Authorization/);
     expect(s.requests).toHaveLength(1);
+  });
+
+  it('sends the credential in Payment-Authorization when the challenge selects it, keeping the request\'s own Authorization', async () => {
+    // A seller checking the credential with mppx: mppx's own evm charge server with an x402
+    // facilitator reads only Authorization, even with requiresAuth.
+    const challenge = mppChallenge(MPP_REQUEST, { header: 'Payment-Authorization' });
+    const requests: Request[] = [];
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      requests.push(req);
+      if (!req.headers.has('payment-authorization')) return new Response('{}', { status: 402, headers: { 'WWW-Authenticate': Challenge.serialize(challenge) } });
+      return Response.json({ ok: true });
+    }) as typeof globalThis.fetch;
+    const res = await buyer(fetch).payFetch(URL_, { headers: { Authorization: 'Bearer api-key' } });
+    expect(res.status).toBe(200);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].headers.get('authorization')).toBe('Bearer api-key');
+    const credential = Credential.deserialize(requests[1].headers.get('payment-authorization')!);
+    expect(credential.challenge).toMatchObject({ id: challenge.id, header: 'Payment-Authorization' });
+    expect(Challenge.verify(credential.challenge, { secretKey: SECRET })).toBe(true);
+    expect(credential.payload).toMatchObject({ type: 'authorization', nonce: challengeHash(challenge) });
   });
 
   it('reports the reason an MPP server gives for rejecting the payment', async () => {
@@ -231,6 +255,11 @@ describe('radiusPayments with MPP', () => {
     expect(c).toMatchObject({ realm: 'seller.test', method: 'evm', intent: 'charge', description: 'Lookup', request: { amount: '1000', currency: SBC.address, recipient: PAY_TO, methodDetails: { chainId: 72344, credentialTypes: ['authorization'], decimals: 6 } } });
     expect(Challenge.verify(c, { secretKey: SECRET })).toBe(true);
     expect(Date.parse(c.expires!) - Date.now()).toBeGreaterThan(290_000);
+  });
+
+  it('refuses a realm that cannot be sent in a header', () => {
+    expect(() => mppSeller({ mpp: { secretKey: SECRET, realm: 'café—shop' } })).toThrow(/mpp\.realm/);
+    expect(() => mppSeller({ mpp: { secretKey: SECRET, realm: 'café' } })).not.toThrow();
   });
 
   it('one challenge per network', async () => {
