@@ -14,7 +14,7 @@ import {
   type PaymentRejectedDetails,
 } from 'radius-sdk/client';
 import { PAY_NETWORKS, resolveConfig, resolvePayNetworks } from '../lib/config.js';
-import { deferredAccount } from '../lib/account.js';
+import { activeProxySigner, deferredAccount } from '../lib/account.js';
 import { jsonStringify } from '../lib/format.js';
 import {
   decodeBodyAsUtf8,
@@ -56,6 +56,8 @@ interface PaymentSummary {
   payTo: Address;
   txHash?: string;
   payer?: string;
+  /** Owner-locked budget left after this payment, when the wallet proxy enforces one. */
+  budget?: { grantId: string; remainingUsd: string };
   /**
    * Set when the server answered the paid request but its receipt failed the SDK's checks against
    * the offer (`invalid_receipt`): the payment may have settled. Check `txHash` before paying again.
@@ -155,6 +157,8 @@ async function runPay(
   // The keystore is unlocked only when the SDK signs, i.e. after the 402 has been parsed and
   // matched (network, asset, scheme, payTo) and the payment approved. A bad challenge never prompts.
   const account = await deferredAccount(cfg, opts.privateKey);
+  // Under RADIUS_WALLET=proxy the proxy may enforce an owner-locked budget (ENG-2468).
+  const proxy = await activeProxySigner(cfg, opts.privateKey);
 
   // Hand the 402 we already have to the SDK instead of asking the server twice.
   let replayed = false;
@@ -228,6 +232,8 @@ async function runPay(
           process.stderr.write(`pay: approval confirmed (tx ${tx.hash})\n`);
         }
       }
+      // Tell the proxy which host and token decimals this signature is for.
+      proxy?.observeOffer(o);
       return true;
     },
     onApprovalRequired: async (req: ApprovalRequest) => {
@@ -282,6 +288,10 @@ async function runPay(
     });
   } catch (e) {
     if (!(e instanceof RadiusPaymentError)) throw e;
+    if (e.code === 'budget_refused') {
+      process.exitCode = reportBudgetRefusal(e, !!opts.json);
+      return;
+    }
     process.exitCode = await reportPaymentError(e, {
       refusal,
       offer,
@@ -320,6 +330,8 @@ async function runPay(
 
   const receipt = getPaymentReceipt(res, offer.network);
   const summary = summarize(offer, receipt, paid.status, account.address);
+  const budgetLeft = proxy?.lastBudget();
+  if (budgetLeft) summary.budget = { grantId: budgetLeft.grantId, remainingUsd: budgetLeft.remainingUsd };
 
   if (paid.status >= 200 && paid.status < 300 && !summary.paid) {
     process.stderr.write(
@@ -440,6 +452,18 @@ export async function reportPaymentError(e: RadiusPaymentError, ctx: ErrorContex
   }
 }
 
+/** The wallet proxy refused to sign under the owner's spending grant. Nothing was paid. */
+function reportBudgetRefusal(e: RadiusPaymentError, json: boolean): number {
+  const d = (e.details ?? {}) as { reason?: string; remainingUsd?: string; grantId?: string };
+  const left = d.remainingUsd !== undefined ? ` ${d.remainingUsd} USD left${d.grantId ? ` under grant ${d.grantId}` : ''}.` : '';
+  process.stderr.write(
+    `pay: refused by the owner's spending grant (${d.reason ?? 'refused'}); nothing was signed or paid.${left}\n` +
+      "     Only the owner can change this limit, by signing a new grant on the owner's machine.\n",
+  );
+  if (json) console.log(jsonStringify({ paid: false, refused: { reason: d.reason, remainingUsd: d.remainingUsd, grantId: d.grantId } }));
+  return 2;
+}
+
 function writeChallengeSummary(
   offer: PaymentOffer,
   amount: string,
@@ -474,6 +498,9 @@ function emit(res: HttpResponse, payment: PaymentSummary | null, json: boolean, 
     const tag = payment.assetSymbol ?? payment.asset;
     const tx = payment.txHash ? ` (tx ${payment.txHash})` : '';
     process.stderr.write(`pay: paid ${payment.amount} ${tag}${tx}\n`);
+  }
+  if (payment?.budget) {
+    process.stderr.write(`pay: budget left: ${payment.budget.remainingUsd} USD under grant ${payment.budget.grantId}\n`);
   }
   process.stdout.write(res.body);
 }

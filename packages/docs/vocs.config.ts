@@ -98,6 +98,8 @@ const BUILD_SIDEBAR: SidebarItem[] = [
     collapsed: false,
     items: [
       { text: 'Create and fund a wallet', link: '/build/wallet' },
+      { text: 'Use a wallet proxy', link: '/build/wallet-proxy' },
+      { text: 'Lock an agent budget to its owner', link: '/build/owner-locked-budgets' },
       { text: 'Claim and transact', link: '/build/claim-and-transact' },
       { text: 'Bridge stablecoins', link: '/build/bridge' },
       { text: 'Dashboard', link: '/build/dashboard' },

@@ -12,11 +12,11 @@
   "scripts": {
     "build": "pnpm --filter './packages/*' --filter '!radius-docs' run build",
     "changeset": "changeset",
+    "demo:budget": "pnpm --filter radius-sdk run demo:budget",
     "eval:payments": "pnpm build && node evaluations/agent-payments/run.mjs",
     "eval:payments:agent": "pnpm build && node evaluations/agent-payments/agent.mjs",
     "eval:payments:live": "node evaluations/agent-payments/live.mjs",
     "eval:payments:sell": "pnpm build && node evaluations/agent-payments/sell.mjs",
-
     "release": "pnpm build && changeset publish",
     "test": "pnpm --filter './packages/*' --filter '!radius-docs' run test",
     "typecheck": "pnpm --filter './packages/*' --filter '!radius-docs' run typecheck",

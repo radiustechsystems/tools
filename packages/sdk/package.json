@@ -28,6 +28,14 @@
     "./client": {
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
+    },
+    "./signers/proxy": {
+      "types": "./dist/signers/proxy.d.ts",
+      "default": "./dist/signers/proxy.js"
+    },
+    "./budget": {
+      "types": "./dist/budget/index.d.ts",
+      "default": "./dist/budget/index.js"
     }
   },
   "scripts": {
@@ -37,7 +45,8 @@
     "test:e2e": "RADIUS_E2E=1 vitest run test/e2e",
     "test:mpp": "vitest run test/mpp-wire.test.ts test/mpp.test.ts",
     "prepublishOnly": "pnpm run build",
-    "test:imports": "pnpm run build && node --test scripts/imports.test.mjs"
+    "test:imports": "pnpm run build && node --test scripts/imports.test.mjs",
+    "demo:budget": "pnpm run build && node scripts/demo-budget.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0"
