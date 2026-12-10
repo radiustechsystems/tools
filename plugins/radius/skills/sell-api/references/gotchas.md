@@ -2,17 +2,13 @@
 
 These are behaviors of `radius-sdk` 0.5 and the upstream x402 adapters as the repository's seller evaluation (`pnpm eval:payments:sell`) records them: graded checks marked XFAIL (a known gap) or behaviors recorded under `observations`. Items that were run by hand and are not in the eval say so. Treat them as how the code works today, and apply the mitigation in the integration. If a later SDK release fixes one, the eval's XFAIL marker is removed.
 
-## 1. An unpaid `HEAD` runs the paid `GET` handler (all wrappers)
+## 1. Before `radius-sdk` 0.7.1, an unpaid `HEAD` runs the paid `GET` handler
 
-x402 route keys match the HTTP method exactly, and routers (Hono, Express, most route-handler frameworks) answer `HEAD` with the `GET` handler. So `HEAD /api/report` is not a paid route: the handler runs unpaid. No body is delivered, but the handler's work, side effects and response headers are.
+From `radius-sdk` 0.7.1, which requires `@x402/core` 2.29, a route keyed `GET` also charges `HEAD`: when no route matches a `HEAD` request, x402 core uses the `GET` route for the same path, so an unpaid `HEAD` gets a `402` and the handler does not run. The seller eval confirms it for `radiusPayments()`, Hono and Express. No separate `HEAD` route is needed.
 
-**Mitigate:** price `HEAD` too, next to each paid `GET`:
+Before 0.7.1, x402 route keys matched the HTTP method exactly, and routers (Hono, Express, most route-handler frameworks) answer `HEAD` with the `GET` handler, so the handler ran unpaid: no body was delivered, but the handler's work, side effects and response headers were. On those versions, upgrade, or add a `HEAD` route with the same price next to each paid `GET`.
 
-```typescript
-routes: { 'GET /api/report': '$0.001', 'HEAD /api/report': '$0.001' }
-```
-
-An unpaid `HEAD` then gets a `402` and the handler does not run. The same holds in Next.js middleware, Astro middleware and a Worker in front of an origin: the seller eval confirms an unpaid HEAD gets a 402 once the HEAD route is priced. Alternatively refuse `HEAD` on paid paths before the router reaches the handler. A route key without a method (`'/api/report'`) charges every method, including CORS preflight `OPTIONS`, so avoid that unless the route is not called from browsers. `radius-cli sell check URL --probe-head` warns when an unpaid `HEAD` is served.
+A route key without a method (`'/api/report'`) charges every method, including CORS preflight `OPTIONS`, so avoid that unless the route is not called from browsers. `radius-cli sell check URL --probe-head` warns when an unpaid `HEAD` is served.
 
 ## 2. A handler registered before the payment middleware is served free
 

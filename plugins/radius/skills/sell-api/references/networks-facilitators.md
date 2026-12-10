@@ -6,8 +6,12 @@
 | --- | --- | --- | --- |
 | `'testnet'` / `'radius-testnet'` | Radius testnet, `eip155:72344` | SBC `0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb`, 6 decimals | `https://facilitator.testnet.radiustech.xyz` |
 | `'mainnet'` / `'radius'` — **the default when `network` is omitted** | Radius, `eip155:723487` | SBC (same address), 6 decimals | `https://facilitator.radiustech.xyz` |
-| `'base-sepolia'` | Base Sepolia, `eip155:84532` | USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, 6 decimals | `https://x402.org/facilitator` |
-| `'base'` | Base, `eip155:8453` | USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, 6 decimals | **none**: construction throws until you pass `facilitator` |
+| `'base-sepolia'` | Base Sepolia, `eip155:84532` | USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e`, 6 decimals | `https://facilitator.testnet.radiustech.xyz` |
+| `'base'` | Base, `eip155:8453` | USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, 6 decimals | `https://facilitator.radiustech.xyz` |
+| `'tempo-moderato'` | Tempo Moderato, `eip155:42431` | OUSD `0x20c0000000000000000000006a37da5c996874be`, 6 decimals | `https://facilitator.testnet.radiustech.xyz` |
+| `'tempo'` | Tempo, `eip155:4217` | OUSD (same address), 6 decimals | `https://facilitator.radiustech.xyz` |
+
+Base and Base Sepolia default to the Radius facilitators from `radius-sdk` 0.8.0; before that, Base Sepolia defaulted to `https://x402.org/facilitator` and Base had no default. The Tempo presets need `radius-sdk` 0.9.0 or later. OUSD has no EIP-3009, so Tempo offers are Permit2, with gas sponsoring.
 
 `radiusEnv()` from `radius-sdk` reads `RADIUS_NETWORK` (default `'mainnet'`), `RADIUS_FACILITATOR_URL`, `RADIUS_FACILITATOR_API_KEY`, `RADIUS_ASSET_ADDRESS` and `RADIUS_PAY_TO` for spreading into `radiusPayments({ ...radiusEnv(), routes })`; mind its mainnet default.
 
@@ -17,7 +21,7 @@ Any other EVM chain: `definePaymentNetwork({ chain, asset: { address, symbol, de
 
 ```typescript
 radiusPayments({
-  networks: ['testnet', { network: 'base-sepolia', facilitator: { url: 'https://x402.org/facilitator' } }],
+  networks: ['testnet', 'base-sepolia'],
   payTo: process.env.PAY_TO as `0x${string}`,     // the same address on every EVM chain
   routes: { 'GET /api/report': '$0.001' },        // 0.001 SBC on Radius, 0.001 USDC on Base Sepolia
 });

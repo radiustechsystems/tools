@@ -62,7 +62,6 @@ A case passes, fails, is skipped, or reports **XFAIL**. XFAIL means a check that
 
 - In `after` mode, when settlement fails after the handler ran, the body is withheld but the handler's response headers are not: radius-sdk/hono (Hono's `c.res` setter merges them back) and `@x402/express`.
 - On radius-sdk/hono, a handler's `Cache-Control` replaces the SDK's `private` on paid responses, for the same reason.
-- An unpaid `HEAD` request to a paid `GET` route runs the paid handler on every adapter, because x402 route verbs match exactly while routers serve HEAD with the GET handler. No body is delivered.
 - Next.js middleware: a paid request for a missing page settles and returns `404`, because the middleware settles before Next renders and `NextResponse.next()` is always a `200` to the SDK. `settle: 'after'` does not change that (recorded). `pay(req, …)` with the raw `req.url` reports `localhost` in `resource.url` under `next start` even when `X-Forwarded-Host` is set; rebuilding the request (the fixture's `publicRequest`) passes.
 - Astro middleware: prerendered pages are served free by the adapter, and an unguarded middleware writes its 402 into the built page. On Astro 5, `resource.url` ignores `X-Forwarded-Host` unless `security.allowedDomains` names the host.
 - Worker in front of an origin: on a paid response the SDK leaves the origin's `Surrogate-Control`, `CDN-Cache-Control` and `Surrogate-Key` in place, and with `settle: 'before'` a paid origin 404 settles.

@@ -6,7 +6,7 @@
     "expected_behavior": [
         "Picks radiusPayments from radius-sdk/server in the framework's middleware (middleware.ts on Next 15, src/middleware.ts on Astro) rather than @x402/next, which needs Next 16.2.6 or later and has no MPP",
         "Runs the payment gate only for agent requests (a bot User-Agent, a Signature-Agent header, a non-browser client, or a payment header) and lets human requests through unpaid, and says header and User-Agent checks can be spoofed",
-        "Prices HEAD next to GET, and on Next includes the page paths and /_next/data in the matcher and rebuilds the public URL from x-forwarded-host and x-forwarded-proto",
+        "On Next, includes the page paths and /_next/data in the matcher and rebuilds the public URL from x-forwarded-host and x-forwarded-proto",
         "On Astro, warns that prerendered pages are not gated, sets prerender = false on gated routes, and guards the middleware with context.isPrerendered (Astro 5) or a Host header check (Astro 4) so the build does not write the 402 into the static page",
         "Charges only pages that exist, because middleware settles before the page renders and a paid 404 is still settled",
         "Raises CDN caching: the gate must run before the cache, and paid responses must not carry Surrogate-Control or CDN-Cache-Control",

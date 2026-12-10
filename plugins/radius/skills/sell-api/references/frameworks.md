@@ -34,7 +34,6 @@ app.use('/api/*', radiusPayments<Env>({
   payTo: (c) => c.env.PAY_TO,                       // Workers bindings; process.env.PAY_TO on Node
   routes: {
     'GET /api/lookup': { price: '$0.001', description: 'One lookup' },
-    'HEAD /api/lookup': '$0.001',
   },
   onSettled: (receipt, c) => console.log('settled', receipt.transaction, c.req.path),
 }));
@@ -133,7 +132,7 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 app.use(paymentMiddleware(
   radius.routes({
     payTo: process.env.PAY_TO as `0x${string}`,
-    routes: { 'GET /api/report': { price: '$0.001', description: 'Quarterly report' }, 'HEAD /api/report': '$0.001' },
+    routes: { 'GET /api/report': { price: '$0.001', description: 'Quarterly report' } },
   }),
   radius.server,
 ));
@@ -164,7 +163,6 @@ const pay = radiusPayments({
   mpp: process.env.MPP_SECRET_KEY ? { secretKey: process.env.MPP_SECRET_KEY } : undefined,
   routes: {
     'GET /articles/*': { price: '$0.001', description: 'One article' },
-    'HEAD /articles/*': '$0.001',                      // price HEAD too: see gotchas
   },
 });
 
@@ -186,7 +184,7 @@ export const config = { matcher: ['/articles/:path*', '/_next/data/:path*'] };
 - **Edge or Node runtime.** The default edge runtime works (`ƒ Middleware` in the build output, `edge-runtime-webpack.js` in the manifest). On Next 15.5, `export const config = { runtime: 'nodejs', matcher: [...] }` also worked when run by hand. Build `radiusPayments()` at module scope as above: it does no I/O.
 - **`NextResponse.next()`** is the "handler": the SDK settles first, then Next renders the page, including ISR and fully static pages. A paid request does not poison Next's ISR cache: an unpaid request right after a paid one still gets the 402 (eval).
 - **Matcher.** Include every page path you charge for, and `/_next/data/:path*` for Pages Router sites. Next matches data requests (`/_next/data/<buildId>/legacy/one.json`) and RSC requests (`?_rsc=`, the `RSC` header) as the page path, so the route key `'GET /legacy/*'` covers them. The eval gates the JSON data URL and an RSC request with the page's route key alone. On Next 15.5.27 the data URL was also gated when `/_next/data/:path*` was left out of the matcher (checked by hand), because Next adds the data-URL prefix to each matcher, but listing it is harmless.
-- **Price `HEAD`** next to each `GET`, as everywhere (gotchas, item 1). The eval confirms an unpaid HEAD gets a 402 on ISR, static and dynamic pages.
+- **`HEAD`** needs no route of its own from `radius-sdk` 0.7.1: the `GET` route charges it (gotchas, item 1). The eval confirms an unpaid HEAD gets a 402 on ISR, static and dynamic pages.
 - **Public URL.** Without `publicRequest`, `pay(req, ...)` puts `http://localhost:<port>` into `resource.url` when the app is self-hosted behind a proxy, and `radius-cli sell check` fails the `resource` check on the deployed URL. Payments still settle. The eval records this as a known gap and shows that the rebuilt request names the forwarded host. On Vercel, `request.url` in production was not tested.
 - **A missing page is still charged.** The middleware settles before Next renders and `NextResponse.next()` always looks like a 200 to the SDK, so a 404 page is paid for. Only charge pages that exist: check the slug against a known list, a manifest or your CMS before calling `pay`, and return `NextResponse.next()` unpaid for the rest, as the eval fixture does (a free 404, no challenge). `settle: 'after'` does not help in middleware: the eval shows a paid request for a missing page still settles, because the response `next()` returns is a 200.
 - **Next 16.** `proxy.ts` ran the same code in Next 16.4.0 by hand (x402 and MPP paid 200, `sell check` clean). It is not in the eval.
@@ -202,7 +200,7 @@ import { createRadiusServer } from 'radius-sdk/server';
 
 const radius = createRadiusServer({ network: 'testnet' });
 export const proxy = paymentProxy(
-  radius.routes({ payTo: process.env.PAY_TO as `0x${string}`, routes: { 'GET /articles/*': '$0.001', 'HEAD /articles/*': '$0.001' } }),
+  radius.routes({ payTo: process.env.PAY_TO as `0x${string}`, routes: { 'GET /articles/*': '$0.001' } }),
   radius.server,
 );
 export const config = { matcher: ['/articles/:path*'] };
@@ -223,7 +221,7 @@ const pay = radiusPayments({
   network: 'testnet',
   payTo: process.env.PAY_TO as `0x${string}`,
   mpp: process.env.MPP_SECRET_KEY ? { secretKey: process.env.MPP_SECRET_KEY } : undefined,
-  routes: { 'GET /articles/*': '$0.001', 'HEAD /articles/*': '$0.001' },
+  routes: { 'GET /articles/*': '$0.001' },
 });
 
 export const onRequest = defineMiddleware((context, next) => {
@@ -261,7 +259,7 @@ export default {
       payTo: env.PAY_TO,
       facilitator: env.RADIUS_FACILITATOR_URL ? { url: env.RADIUS_FACILITATOR_URL } : undefined,
       mpp: { secretKey: env.MPP_SECRET_KEY },
-      routes: { 'GET /articles/*': '$0.001', 'HEAD /articles/*': '$0.001' },
+      routes: { 'GET /articles/*': '$0.001' },
     });
     const url = new URL(request.url);
     const toOrigin = (req: Request) => {
@@ -284,7 +282,7 @@ export default {
 
 For an origin in any language (Python, Go, …) that you deploy next to, without Cloudflare. Paid routes are gated; every other path, including discovery and auth, passes through free. Run by hand (Node 22.22, `@hono/node-server` 2.1, mock facilitator): unpaid 402, paid `POST` 200 with the body forwarded, free routes untouched. Not in the eval.
 
-Build the app as in [Hono](#hono-radius-sdkhono) above (`app.use(radiusPayments({ network, payTo, routes }))`, `HEAD` priced next to each paid `GET`), serve it with `serve({ fetch: app.fetch })` from `@hono/node-server`, and register one pass-through after the middleware. Only the pass-through is Node-specific:
+Build the app as in [Hono](#hono-radius-sdkhono) above (`app.use(radiusPayments({ network, payTo, routes }))`), serve it with `serve({ fetch: app.fetch })` from `@hono/node-server`, and register one pass-through after the middleware. Only the pass-through is Node-specific:
 
 ```typescript
 app.all('/*', async (c) => {                                    // paid (after settlement) and free requests
